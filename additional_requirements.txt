@@ -1,0 +1,7 @@
+# The face kinds of the adapter helpers: pip install -r additional_requirements.txt
+#   PuLID Model Helper: insightface, facexlib and an onnxruntime.
+#   InstantID Model Helper and the FaceID presets of IPAdapter Model Helper: insightface and an onnxruntime.
+# insightface also needs one of onnxruntime (CPU) or onnxruntime-gpu (CUDA), not both: they install into the same folder, and
+# installing onnxruntime over onnxruntime-gpu turns CUDA off without a message. Install the one that fits the machine.
+insightface
+facexlib
