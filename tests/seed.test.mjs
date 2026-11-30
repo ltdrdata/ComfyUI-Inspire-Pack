@@ -35,6 +35,35 @@ function graph() {
 
 const value = (node, name) => node.widgets.find(widget => widget.name === name).value;
 
+// A subgraph as frontend 1.59 holds it: a promoted seed widget is linked to an input of the subgraph, `promoted` maps
+// the ID of the node inside to the name of that input.
+function subgraph(nodes, promoted = {}) {
+    const links = new Map();
+    for (const [id, node] of Object.entries(nodes)) {
+        node.inputs = [];
+        if (id in promoted) {
+            node.inputs.push({ name: 'seed', widget: { name: 'seed' }, link: links.size + 1 });
+            links.set(links.size + 1, { resolve: () => ({ subgraphInput: { name: promoted[id] } }) });
+        }
+        node.getSlotFromWidget = widget => node.inputs.find(input => input.widget?.name === widget.name);
+    }
+    return { _nodes_by_id: nodes, getLink: id => links.get(id) };
+}
+
+// A subgraph node shows the promoted inputs as widgets of its own.
+function host(graph, values) {
+    const node = { type: '5c8a2323-3962-42a4-be50-8ac3215cf956', subgraph: graph, widgets: [], inputs: [] };
+    for (const [name, value] of Object.entries(values)) {
+        node.widgets.push({ name, type: 'number', value });
+        node.inputs.push({ name, widget: { name }, link: null });
+    }
+    node.getSlotFromWidget = widget => node.inputs.find(input => input.widget?.name === widget.name);
+    return node;
+}
+
+const inner = () => ({ 4: numbered(makeNode('KSampler //Inspire', { seed: 2 })), 5: numbered(makeNode('KSampler //Inspire', { seed: 3 })) });
+const values = node => node.widgets.map(widget => widget.value);
+
 test('the seeds the server sent are written into the seed widgets and the Global Seed', async () => {
     const nodes = graph();
     const { api } = await page(nodes);
@@ -51,6 +80,64 @@ test('without a value from the server the Global Seed keeps its value and rememb
     api.dispatch('inspire-global-seed', { value: null, seed_map: {} });
     assert.equal(value(nodes[1], 'value'), 100);
     assert.equal(value(nodes[1], 'last_seed'), 100);
+});
+
+test('a seed promoted to a subgraph node shows the seed of the server on the subgraph node', async () => {
+    const nodes = inner();
+    const root = { 8: host(subgraph(nodes, { 4: 'seed', 5: 'seed_1' }), { seed: 2, seed_1: 3 }) };
+    const { api } = await page(root);
+    api.dispatch('inspire-global-seed', { value: 201, seed_map: { '8:4': 201, '8:5': 202 } });
+    assert.deepEqual(values(root[8]), [201, 202]);
+    assert.deepEqual([value(nodes[4], 'seed'), value(nodes[5], 'seed')], [201, 202]);
+});
+
+test('two subgraph nodes of one subgraph each show their own seeds', async () => {
+    const graph = subgraph(inner(), { 4: 'seed', 5: 'seed_1' });
+    const nodes = { 8: host(graph, { seed: 2, seed_1: 3 }), 9: host(graph, { seed: 2, seed_1: 3 }) };
+    const { api } = await page(nodes);
+    api.dispatch('inspire-global-seed', { value: 201, seed_map: { '8:4': 201, '8:5': 202, '9:4': 203, '9:5': 204 } });
+    assert.deepEqual(values(nodes[8]), [201, 202]);
+    assert.deepEqual(values(nodes[9]), [203, 204]);
+});
+
+test('a seed promoted through a subgraph inside a subgraph shows on the outer subgraph node', async () => {
+    const nodes = inner();
+    const middle = host(subgraph(nodes, { 4: 'seed', 5: 'seed_1' }), { seed: 2, seed_1: 3 });
+    const root = { 9: host(subgraph({ 8: middle }, { 8: 'seed' }), { seed: 5555 }) };
+    const { api } = await page(root);
+    api.dispatch('inspire-global-seed', { value: 201, seed_map: { '9:8:4': 201, '9:8:5': 202 } });
+    assert.deepEqual(values(root[9]), [201]);
+    assert.deepEqual(values(middle), [201, 202]);
+});
+
+test('a seed widget whose promotion was removed shows its seed inside the subgraph, the promoted one on the subgraph node', async () => {
+    const nodes = inner();
+    const root = { 8: host(subgraph(nodes, { 5: 'seed_1' }), { seed_1: 3 }) };
+    const { api } = await page(root);
+    api.dispatch('inspire-global-seed', { value: 201, seed_map: { '8:4': 201, '8:5': 202 } });
+    assert.equal(value(nodes[4], 'seed'), 201);
+    assert.deepEqual(values(root[8]), [202]);
+});
+
+test('with a frontend that promotes nothing the seed widgets inside the subgraph show the seeds', async () => {
+    const nodes = inner();
+    const root = { 8: host(subgraph(nodes), {}) };
+    const { api, queued } = await page(root);
+    await api.queuePrompt(0, { output: {}, workflow: {} });
+    api.dispatch('inspire-global-seed', { value: 201, seed_map: { '8:4': 201, '8:5': 202 } });
+    assert.deepEqual([value(nodes[4], 'seed'), value(nodes[5], 'seed')], [201, 202]);
+    assert.deepEqual(queued[0][1].workflow.widget_idx_map['8:5'], { seed: 0, sampler_name: 4, scheduler: 5 });
+});
+
+test('the prompt tells the server which widgets of the subgraph nodes show a promoted seed', async () => {
+    const graph = subgraph(inner(), { 5: 'seed_1' });
+    const nodes = { 8: host(graph, { seed_1: 3 }), 9: host(graph, { seed_1: 3 }) };
+    const { api, queued } = await page(nodes);
+    await api.queuePrompt(0, { output: {}, workflow: {} });
+    const { widget_idx_map } = queued[0][1].workflow;
+    assert.deepEqual(widget_idx_map['8:4'], { seed: 0, sampler_name: 4, scheduler: 5 });
+    assert.deepEqual(widget_idx_map['8:5'], { seed: 0, sampler_name: 4, scheduler: 5, promoted_seed: [['8', 0]] });
+    assert.deepEqual(widget_idx_map['9:5'].promoted_seed, [['9', 0]]);
 });
 
 test('the prompt goes to the server with the widget indices of every seed, sampler and scheduler', async () => {

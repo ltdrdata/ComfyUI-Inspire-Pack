@@ -1,5 +1,6 @@
 import { ComfyApp, app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { promotedWidgets } from "./seed.js";
 
 let get_wildcards_list;
 let get_wildcard_label;
@@ -338,7 +339,7 @@ app.registerExtension({
 
 
 const original_queuePrompt = api.queuePrompt;
-function collect_widget_idxs(graph, prefix, widget_idx_map) {
+function collect_widget_idxs(graph, prefix, widget_idx_map, scope) {
 	for(const [key, node] of Object.entries(graph._nodes_by_id)) {
 		const i = prefix + key;
 		let widgets = node.widgets;
@@ -351,12 +352,18 @@ function collect_widget_idxs(graph, prefix, widget_idx_map) {
 					}
 
 					widget_idx_map[i][widgets[j].name] = parseInt(j);
+
+					if(widgets[j].name == 'seed' || widgets[j].name == 'noise_seed') {
+						const promoted = promotedWidgets(scope, node, widgets[j]);
+						if(promoted.length)
+							widget_idx_map[i].promoted_seed = promoted.map(({ id, node: host, widget }) => [id, host.widgets.indexOf(widget)]);
+					}
 				}
 			}
 		}
 
 		if(node.subgraph)
-			collect_widget_idxs(node.subgraph, i + ':', widget_idx_map);
+			collect_widget_idxs(node.subgraph, i + ':', widget_idx_map, { host: node, id: i, parent: scope });
 	}
 }
 

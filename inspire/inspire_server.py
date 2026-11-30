@@ -185,10 +185,11 @@ def workflow_seed_update(json_data, mode):
     workflow = json_data['extra_data']['extra_pnginfo']['workflow']
     widget_idx_map = workflow['widget_idx_map']
     prompt = json_data['prompt']
+    nodes = dict(workflow_nodes(workflow))
 
     updated_seed_map = {}
     value = None
-    for node_id, node in workflow_nodes(workflow):
+    for node_id, node in nodes.items():
         if node_id in prompt:
             if node['type'] == 'GlobalSeed //Inspire':
                 if mode is True:
@@ -210,6 +211,9 @@ def workflow_seed_update(json_data, mode):
 
                 if widget_idx is not None:
                     node['widgets_values'][widget_idx] = seed
+                    # the subgraph nodes that the frontend promoted this seed to restore it from their own widgets
+                    for host_id, host_idx in widget_idx_map[node_id].get('promoted_seed', []):
+                        nodes[host_id]['widgets_values'][host_idx] = seed
                     updated_seed_map[node_id] = seed
 
     server.PromptServer.instance.send_sync("inspire-global-seed", {"value": value, "seed_map": updated_seed_map})
