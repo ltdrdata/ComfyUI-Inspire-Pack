@@ -90,6 +90,30 @@ def test_load_image_batch_from_dir_names_the_pictures_it_loaded_from_the_index_t
     assert json.loads(paths) == [str(folder / name) for name in ("unit-2.png", "unit-10.png")]
 
 
+def loaded_names(pack, folder):
+    _, _, _, batch = pack.image_util.LoadImagesFromDirBatch().load_images(str(folder), sort_method="Alphabetical (ASC)")
+    _, _, listed = pack.image_util.LoadImagesFromDirList().load_images(str(folder), sort_method="Alphabetical (ASC)")
+    assert json.loads(batch) == listed
+    return [path[len(str(folder)) + 1:] for path in listed]
+
+
+@pytest.mark.parametrize("plugin,expected", [
+    (True, ["unit-1.png", "unit-10.png", "unit-2.png", "unit-3.jxl"]),
+    (False, ["unit-1.png", "unit-10.png", "unit-2.png"]),
+])
+def test_the_directory_loaders_take_jxl_files_with_the_jxl_plugin_and_no_other_file(pack, folder, monkeypatch, plugin, expected):
+    monkeypatch.setattr(pack.image_util, "jxl", plugin)
+    Image.new("RGB", (8, 8), RED).save(folder / "unit-3.jxl", format="PNG")
+    for name in ("unit-page.html", "unit-scene.fbx", "unit-data.obj", "unit-trailing."):
+        (folder / name).write_text("not a picture")
+    assert loaded_names(pack, folder) == expected
+
+
+def test_the_directory_loaders_skip_a_folder_named_like_a_picture(pack, folder):
+    (folder / "unit-3.png").mkdir()
+    assert loaded_names(pack, folder) == ["unit-1.png", "unit-10.png", "unit-2.png"]
+
+
 def test_the_directory_loaders_say_what_is_missing(pack, tmp_path):
     for node in (pack.image_util.LoadImagesFromDirBatch(), pack.image_util.LoadImagesFromDirList()):
         with pytest.raises(FileNotFoundError):
