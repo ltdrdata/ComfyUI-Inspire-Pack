@@ -1,7 +1,7 @@
 {
   "id": "bfd6c846-4715-4f57-9cdf-d78afc1b4274",
   "revision": 0,
-  "last_node_id": 102,
+  "last_node_id": 104,
   "last_link_id": 0,
   "nodes": [
     {
@@ -2258,7 +2258,7 @@
       ],
       "size": [
         337.7974609375,
-        194
+        214
       ],
       "flags": {},
       "order": 49,
@@ -2266,18 +2266,23 @@
       "inputs": [],
       "outputs": [
         {
-          "name": "IMAGE",
+          "name": "images",
           "type": "IMAGE",
           "links": null
         },
         {
-          "name": "MASK",
+          "name": "masks",
           "type": "MASK",
           "links": null
         },
         {
-          "name": "INT",
+          "name": "count",
           "type": "INT",
+          "links": null
+        },
+        {
+          "name": "image_paths_json",
+          "type": "STRING",
           "links": null
         }
       ],
@@ -4852,17 +4857,93 @@
     },
     {
       "id": 102,
+      "type": "NormalMap_Preprocessor_Provider_for_SEGS //Inspire",
+      "pos": [
+        8324.961804199218,
+        12250
+      ],
+      "size": [
+        379.8931640625,
+        178
+      ],
+      "flags": {},
+      "order": 101,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "SEGS_PREPROCESSOR",
+          "type": "SEGS_PREPROCESSOR",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "NormalMap_Preprocessor_Provider_for_SEGS //Inspire"
+      },
+      "widgets_values": [
+        "DSINE",
+        60,
+        5,
+        "vit-small",
+        1000,
+        1000
+      ],
+      "widgets_values_named": {
+        "model_type": "DSINE",
+        "fov (DSINE)": 60,
+        "iterations (DSINE)": 5,
+        "backbone (Metric3D)": "vit-small",
+        "fx (Metric3D)": 1000,
+        "fy (Metric3D)": 1000
+      }
+    },
+    {
+      "id": 103,
+      "type": "DepthAnything_Preprocessor_Provider_for_SEGS //Inspire",
+      "pos": [
+        7514.174694824219,
+        12250
+      ],
+      "size": [
+        401.4673828125,
+        82
+      ],
+      "flags": {},
+      "order": 102,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "SEGS_PREPROCESSOR",
+          "type": "SEGS_PREPROCESSOR",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "DepthAnything_Preprocessor_Provider_for_SEGS //Inspire"
+      },
+      "widgets_values": [
+        "auto",
+        "depth_anything_v2_vitl.pth"
+      ],
+      "widgets_values_named": {
+        "version": "auto",
+        "ckpt_name": "depth_anything_v2_vitl.pth"
+      }
+    },
+    {
+      "id": 104,
       "type": "IPAdapterModelHelperManual //Inspire",
       "pos": [
-        8325.833386230468,
-        12250
+        6725.099743652344,
+        12310
       ],
       "size": [
         378.15,
         390
       ],
       "flags": {},
-      "order": 101,
+      "order": 103,
       "mode": 0,
       "inputs": [
         {
@@ -4953,8 +5034,8 @@
     "ds": {
       "scale": 1,
       "offset": [
-        -8064.908386230469,
-        -12060
+        -6464.174743652344,
+        -12120
       ]
     },
     "frontendVersion": "1.59.10"
