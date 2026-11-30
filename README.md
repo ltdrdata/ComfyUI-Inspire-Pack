@@ -67,6 +67,15 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
   * `Load Prompts From Dir (Inspire)`: It sequentially reads prompts files from the specified directory. The output it returns is ZIPPED_PROMPT.
     * Specify the directories located under `ComfyUI-Inspire-Pack/prompts/`
     * One prompts file can have multiple prompts separated by `---`. 
+    * A prompt is written as `positive:<text>`, `negative:<text>` and `name:<text>`. Each of the three can be left out, a text can run over several lines, and the keys are read in any letter case. The file must be saved as UTF-8.
+      ```
+      positive:a cat on a sofa
+      negative:text, watermark
+      name:cat
+      ---
+      positive:a dog on the beach
+      ```
+    * A file or folder that holds no prompt in this form stops the node with an error that names it. `Load Prompts From File (Inspire)` and `Load Single Prompt From File (Inspire)` read the same form.
     * e.g. `prompts/example`
     * **NOTE**: This node provides advanced option via `Show advanced`
       * load_cap, start_index

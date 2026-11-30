@@ -69,6 +69,45 @@ def test_load_single_prompt_picks_one_by_index_and_the_last_beyond_the_end(pack,
     assert pack.prompt_support.LoadSinglePromptFromFile.doit("unit/b.txt", index) == ([expected],)
 
 
+HAND_WRITTEN = [
+    ("a block without a negative", "positive:a cat\nnegative:dark\n---\npositive:a dog\n---\npositive:a bird\nnegative:noisy\n",
+     [("a cat", "dark"), ("a dog", ""), ("a bird", "noisy")]),
+    ("a block without a positive", "negative:dark\n---\npositive:a dog\nnegative:noisy\n", [("", "dark"), ("a dog", "noisy")]),
+    ("a byte order mark", "\ufeffpositive:a cat\nnegative:dark\n---\npositive:a dog\nnegative:noisy\n", [("a cat", "dark"), ("a dog", "noisy")]),
+    ("an empty first line", "\npositive:a cat\nnegative:dark\n---\npositive:a dog\nnegative:noisy\n", [("a cat", "dark"), ("a dog", "noisy")]),
+    ("capital letters in the keys", "Positive:a cat\nNegative:dark\n---\nPOSITIVE:a dog\nNEGATIVE:noisy\n", [("a cat", "dark"), ("a dog", "noisy")]),
+]
+
+
+@pytest.mark.parametrize("text,expected", [case[1:] for case in HAND_WRITTEN], ids=[case[0] for case in HAND_WRITTEN])
+def test_the_prompt_loaders_read_a_file_written_by_hand(pack, prompts, text, expected):
+    (prompts / "unit" / "hand.txt").write_text(text, encoding="utf-8")
+    (prompts / "hand").mkdir()
+    (prompts / "hand" / "hand.txt").write_text(text, encoding="utf-8")
+
+    loaded, count, _ = pack.prompt_support.LoadPromptsFromFile.doit("unit/hand.txt", load_cap=0, start_index=0)
+    assert ([prompt[:2] for prompt in loaded], count) == (expected, len(expected))
+
+    loaded, count, _ = pack.prompt_support.LoadPromptsFromDir.doit("hand", load_cap=0, start_index=0)
+    assert ([prompt[:2] for prompt in loaded], count) == (expected, len(expected))
+
+    for index, prompt in enumerate(expected):
+        assert pack.prompt_support.LoadSinglePromptFromFile.doit("unit/hand.txt", index)[0][0][:2] == prompt
+
+
+def test_the_prompt_loaders_say_which_file_holds_no_prompt(pack, prompts):
+    (prompts / "unit" / "lines.txt").write_text("a cat\na dog\na bird\n", encoding="utf-8")
+    (prompts / "lines").mkdir()
+    (prompts / "lines" / "lines.txt").write_text("a cat\na dog\na bird\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unit/lines.txt"):
+        pack.prompt_support.LoadPromptsFromFile.doit("unit/lines.txt", load_cap=0, start_index=0)
+    with pytest.raises(ValueError, match="unit/lines.txt"):
+        pack.prompt_support.LoadSinglePromptFromFile.doit("unit/lines.txt", 0)
+    with pytest.raises(ValueError, match="lines"):
+        pack.prompt_support.LoadPromptsFromDir.doit("lines", load_cap=0, start_index=0)
+
+
 def test_unzip_gives_back_what_zip_was_given(pack, run):
     zipped = run(pack.prompt_support.ZipPrompt, positive=["a fox", "a cat"], negative=["blurry", "dark"], name_opt=["fox", "cat"])
     assert run(pack.prompt_support.UnzipPrompt, zipped_prompt=zipped[0]) == [["a fox", "a cat"], ["blurry", "dark"], ["fox", "cat"]]

@@ -2,6 +2,7 @@ import folder_paths
 import comfy.utils
 import comfy.lora
 import comfy.hooks
+import comfy.weight_adapter
 import os
 import torch
 import numpy as np
@@ -1049,6 +1050,7 @@ class LoadLBW:
 
     @staticmethod
     def decode_dict(encoded_dict, tensor_dict):
+        adapters = {adapter.name: adapter for adapter in comfy.weight_adapter.adapters}
         original_dict = {}
 
         def decode_value(value):
@@ -1056,10 +1058,13 @@ class LoadLBW:
                 return tensor_dict[value]
             return value
 
-        for k, tuple_value in encoded_dict.items():
-            decoded_tuple = tuple(decode_value(v) for v in tuple_value[0][1])
+        for k, ((kind, values), ratio) in encoded_dict.items():
+            values = tuple(decode_value(v) for v in values)
+            if kind == 'lora' and len(values) == 5:  # saved before ComfyUI added the reshape of a LoRA patch (Nov 2024)
+                values += (None,)
+            patch = adapters[kind](set(), values) if kind in adapters else (kind, values)
             key = ast.literal_eval(k) if isinstance(k, str) and (k.startswith('(') or k.startswith('[')) else k
-            original_dict[key] = ((tuple_value[0][0], decoded_tuple), tuple_value[1])
+            original_dict[key] = patch, ratio
 
         return original_dict
 
@@ -1125,14 +1130,18 @@ class SaveLBW:
                 return unique_id
             return value
 
-        for k, tuple_value in original_dict.items():
-            encoded_tuple = tuple(encode_value(v) for v in tuple_value[0][1])
-            encoded_dict[str(k)] = (tuple_value[0][0], encoded_tuple), tuple_value[1]
+        for k, (patch, ratio) in original_dict.items():
+            kind, values = (patch.name, patch.weights) if isinstance(patch, comfy.weight_adapter.WeightAdapterBase) else patch
+            encoded_dict[str(k)] = (kind, tuple(encode_value(v) for v in values)), ratio
 
         return encoded_dict, tensor_dict
 
     @staticmethod
     def save(lbw_model, file, metadata):
+        for k in list(lbw_model['blocks']) + lbw_model['muted']:
+            if isinstance(k, tuple) and len(k) > 2:
+                raise ValueError(f"[SaveLBW] '{k[0]}' is patched through the function '{k[2].__name__}', which an .lbw.safetensors file cannot hold")
+
         metadata['format'] = 'Inspire LBW 1.0'
         weighted_blocks = lbw_model['blocks']
         metadata['muted_blocks'] = str(lbw_model['muted'])

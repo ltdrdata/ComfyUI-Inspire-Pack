@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -184,6 +185,94 @@ def test_lora_block_info_counts_the_weights_of_each_block(pack, tiny, lora_file)
     assert "[Middle blocks] (1, Subs=1)" in text and " MID1: 1\n" in text
     assert "[Output blocks] (9, Subs=9)" in text and " OUT11: 1\n" in text
     assert "[Base blocks] (2, Subs=2)" in text and " TXT_ENC0: 1\n" in text and " out.2.weight\n" in text
+
+
+@pytest.fixture
+def alpha_lora_file(pack, tiny, tmp_path, monkeypatch):
+    import comfy.utils
+    lora = dict(tiny.lora)
+    for name in tiny.lora:
+        if name.endswith(".lora_up.weight"):
+            lora[name.replace(".lora_up.weight", ".alpha")] = torch.tensor(1.0)
+    comfy.utils.save_torch_file(lora, str(tmp_path / "unit-alpha.safetensors"))
+    monkeypatch.setitem(pack.folder_paths.folder_names_and_paths, "loras", ([str(tmp_path)], {".safetensors"}))
+    return "unit-alpha.safetensors"
+
+
+@pytest.fixture
+def lbw_folder(pack, tmp_path, monkeypatch):
+    folder = tmp_path / "lbw_models"
+    folder.mkdir()
+    monkeypatch.setitem(pack.folder_paths.folder_names_and_paths, "lbw_models", ([str(folder)], {".safetensors"}))
+    return folder
+
+
+def saved_and_loaded(pack, lbw_model, folder):
+    pack.lora_block_weight.SaveLBW().doit(lbw_model, "unit")
+    (file,) = folder.iterdir()
+    return pack.lora_block_weight.LoadLBW().doit(file.name)[0]
+
+
+def test_a_saved_lbw_model_applies_as_the_one_it_was_saved_from(pack, tiny, alpha_lora_file, lbw_folder):
+    nodes = pack.lora_block_weight
+    made, _ = nodes.MakeLBW().doit(tiny.model, tiny.clip, alpha_lora_file, False, 0, 4.0, 1.0, "Preset", "1,0,1,1,1,1,1,1,0.5,1,1,1,1,1,1,1,0")
+    loaded = saved_and_loaded(pack, made, lbw_folder)
+    expected = weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, made))
+    got = weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, loaded))
+    base = weights(tiny.model, tiny.clip)
+    for key in expected:
+        assert torch.equal(got[key], expected[key]), key
+    muted, half = SD15_BLOCKS_IN_VECTOR_ORDER[0], SD15_BLOCKS_IN_VECTOR_ORDER[7]
+    assert torch.equal(got[muted], base[muted])
+    assert not torch.equal(got[half], base[half]) and not torch.equal(got[TEXT], base[TEXT])
+
+
+def test_a_file_saved_by_an_older_version_loads_and_applies(pack, tiny, alpha_lora_file, lbw_folder):
+    import comfy.utils
+    vector = "1,0,1,1,1,1,1,1,0.5,1,1,1,1,1,1,1,0"
+    names = {"diffusion_model." + key + ".weight": "lora_unet_" + key.replace(".", "_") for key in SD15_BLOCKS_IN_VECTOR_ORDER + [OUTSIDE]}
+    names[TEXT + ".weight"] = "lora_te_text_model_encoder_layers_0_mlp_fc1"
+    muted = ["diffusion_model." + SD15_BLOCKS_IN_VECTOR_ORDER[i] + ".weight" for i in (0, 15)]
+    tensors, blocks = {}, {}
+    for key, name in names.items():
+        if key not in muted:
+            up, down = f"t{len(tensors) + 1}", f"t{len(tensors) + 2}"
+            tensors[up], tensors[down] = tiny.lora[name + ".lora_up.weight"], tiny.lora[name + ".lora_down.weight"]
+            ratio = 0.5 if key == "diffusion_model." + SD15_BLOCKS_IN_VECTOR_ORDER[7] + ".weight" else 1.0
+            blocks[key] = [["lora", [up, down, 1.0, None, None]], ratio]
+    comfy.utils.save_torch_file(tensors, str(lbw_folder / "old.lbw.safetensors"),
+                                metadata={"prompt": "", "format": "Inspire LBW 1.0", "muted_blocks": str(muted), "blocks": json.dumps(blocks)})
+    nodes = pack.lora_block_weight
+    loaded = nodes.LoadLBW().doit("old.lbw.safetensors")[0]
+    got = weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, loaded))
+    expected = weights(*nodes.LoraLoaderBlockWeight().doit(tiny.model, tiny.clip, alpha_lora_file, 0.8, 0.5, False, 0, 4.0, 1.0, "Preset", vector)[:2])
+    for key in expected:
+        assert torch.equal(got[key], expected[key]), key
+
+
+def test_a_patch_for_a_part_of_a_weight_keeps_its_part(pack, tiny, lbw_folder):
+    import comfy.lora
+    part = {"part.lora_up.weight": torch.randn(2, RANK), "part.lora_down.weight": torch.randn(RANK, SIZE)}
+    patches = comfy.lora.load_lora(part, {"part": ("diffusion_model." + OUTSIDE + ".weight", (0, 1, 2))})
+    made = {"blocks": {key: (patch, 1.0) for key, patch in patches.items()}, "muted": []}
+    loaded = saved_and_loaded(pack, made, lbw_folder)
+    expected = weights(*pack.lora_block_weight.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, made))[OUTSIDE]
+    got = weights(*pack.lora_block_weight.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, loaded))[OUTSIDE]
+    base = weights(tiny.model, tiny.clip)[OUTSIDE]
+    assert torch.equal(got, expected)
+    assert torch.equal(got[[0, 3]], base[[0, 3]]) and not torch.equal(got[1:3], base[1:3])
+
+
+@pytest.mark.parametrize("muted", [False, True])
+def test_a_patch_applied_through_a_function_stops_the_save_with_its_name(pack, lbw_folder, muted):
+    import comfy.lora
+    import comfy.utils
+    norm = {"norm_out.lora_up.weight": torch.randn(SIZE, RANK), "norm_out.lora_down.weight": torch.randn(RANK, SIZE)}
+    patches = comfy.lora.load_lora(norm, {"norm_out": ("diffusion_model.final_layer.adaLN_modulation.1.weight", None, comfy.utils.swap_scale_shift)})
+    made = {"blocks": {}, "muted": list(patches)} if muted else {"blocks": {key: (patch, 1.0) for key, patch in patches.items()}, "muted": []}
+    with pytest.raises(ValueError, match="'diffusion_model.final_layer.adaLN_modulation.1.weight'.*'swap_scale_shift'"):
+        pack.lora_block_weight.SaveLBW().doit(made, "unit")
+    assert not any(lbw_folder.iterdir())
 
 
 def hooked(tiny, hooks):

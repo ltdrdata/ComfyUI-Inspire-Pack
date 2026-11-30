@@ -44,6 +44,18 @@ except Exception as e:  # noqa: F841
     logging.error("[Inspire Pack] Failed to load 'prompt-builder.yaml'\nNOTE: Only files with UTF-8 encoding are supported.")
 
 
+prompt_pattern = re.compile(r"^(?:(?:positive:(?P<positive>.*?)|negative:(?P<negative>.*?)|name:(?P<name>.*?))\n*)+$", re.DOTALL | re.IGNORECASE)
+prompt_format = "Write a prompt as `positive:<text>`, `negative:<text>` and `name:<text>`, separate prompts with a line of `---`, and save the file as UTF-8."
+
+
+def parse_prompt(text, default_name):
+    matches = prompt_pattern.search(text.strip())
+    if matches is None:
+        return None
+
+    return (matches.group('positive') or '').strip(), (matches.group('negative') or '').strip(), (matches.group('name') or '').strip() or default_name
+
+
 class LoadPromptsFromDir:
     @classmethod
     def INPUT_TYPES(cls):
@@ -124,24 +136,22 @@ class LoadPromptsFromDir:
         for file_name in prompt_files:
             logging.info(f"file_name: {file_name}")
             try:
-                with open(file_name, "r", encoding="utf-8") as file:
+                with open(file_name, "r", encoding="utf-8-sig") as file:
                     prompt_data = file.read()
                     prompt_list = re.split(r'\n\s*-+\s*\n', prompt_data)
 
                     for prompt in prompt_list:
-                        pattern = r"^(?:(?:positive:(?P<positive>.*?)|negative:(?P<negative>.*?)|name:(?P<name>.*?))\n*)+$"
-                        matches = re.search(pattern, prompt, re.DOTALL | re.IGNORECASE)
+                        result_tuple = parse_prompt(prompt, file_name)
 
-                        if matches:
-                            positive_text = matches.group('positive').strip()
-                            negative_text = matches.group('negative').strip()
-                            name_text = matches.group('name').strip() if matches.group('name') else file_name
-                            result_tuple = (positive_text, negative_text, name_text)
+                        if result_tuple:
                             prompts.append(result_tuple)
                         else:
                             logging.warning(f"[Inspire Pack] LoadPromptsFromDir: invalid prompt format in '{file_name}'")
             except Exception as e:
                 logging.error(f"[Inspire Pack] LoadPromptsFromDir: an error occurred while processing '{file_name}': {str(e)}\nNOTE: Only files with UTF-8 encoding are supported.")
+
+        if not prompts:
+            raise ValueError(f"[Inspire Pack] LoadPromptsFromDir: no prompt was read from the text files of '{prompt_dir}'. {prompt_format}")
 
         # slicing [start_index ~ start_index + load_cap]
         total_prompts = len(prompts)
@@ -237,28 +247,25 @@ class LoadPromptsFromFile:
         prompts = []
         try:
             if not text_data_opt:
-                with open(matched_path, "r", encoding="utf-8") as file:
+                with open(matched_path, "r", encoding="utf-8-sig") as file:
                     prompt_data = file.read()
             else:
                 prompt_data = text_data_opt
 
             prompt_list = re.split(r'\n\s*-+\s*\n', prompt_data)
 
-            pattern = r"^(?:(?:positive:(?P<positive>.*?)|negative:(?P<negative>.*?)|name:(?P<name>.*?))\n*)+$"
-
             for p in prompt_list:
-                matches = re.search(pattern, p, re.DOTALL)
+                result_tuple = parse_prompt(p, prompt_file)
 
-                if matches:
-                    positive_text = matches.group('positive').strip()
-                    negative_text = matches.group('negative').strip()
-                    name_text = matches.group('name').strip() if matches.group('name') else prompt_file
-                    result_tuple = (positive_text, negative_text, name_text)
+                if result_tuple:
                     prompts.append(result_tuple)
                 else:
                     logging.warning(f"[Inspire Pack] LoadPromptsFromFile: invalid prompt format in '{prompt_file}'")
         except Exception as e:
             logging.error(f"[Inspire Pack] LoadPromptsFromFile: an error occurred while processing '{prompt_file}': {str(e)}\nNOTE: Only files with UTF-8 encoding are supported.")
+
+        if not prompts:
+            raise ValueError(f"[Inspire Pack] LoadPromptsFromFile: no prompt was read from '{prompt_file}'. {prompt_format}")
 
         # slicing [start_index ~ start_index + load_cap]
         total_prompts = len(prompts)
@@ -320,7 +327,7 @@ class LoadSinglePromptFromFile:
         prompts = []
         try:
             if not text_data_opt:
-                with open(prompt_path, "r", encoding="utf-8") as file:
+                with open(prompt_path, "r", encoding="utf-8-sig") as file:
                     prompt_data = file.read()
             else:
                 prompt_data = text_data_opt
@@ -331,19 +338,17 @@ class LoadSinglePromptFromFile:
             except Exception:
                 prompt = prompt_list[-1]
 
-            pattern = r"^(?:(?:positive:(?P<positive>.*?)|negative:(?P<negative>.*?)|name:(?P<name>.*?))\n*)+$"
-            matches = re.search(pattern, prompt, re.DOTALL)
+            result_tuple = parse_prompt(prompt, prompt_file)
 
-            if matches:
-                positive_text = matches.group('positive').strip()
-                negative_text = matches.group('negative').strip()
-                name_text = matches.group('name').strip() if matches.group('name') else prompt_file
-                result_tuple = (positive_text, negative_text, name_text)
+            if result_tuple:
                 prompts.append(result_tuple)
             else:
                 logging.warning(f"[Inspire Pack] LoadSinglePromptFromFile: invalid prompt format in '{prompt_file}'")
         except Exception as e:
             logging.error(f"[Inspire Pack] LoadSinglePromptFromFile: an error occurred while processing '{prompt_file}': {str(e)}\nNOTE: Only files with UTF-8 encoding are supported.")
+
+        if not prompts:
+            raise ValueError(f"[Inspire Pack] LoadSinglePromptFromFile: no prompt was read from '{prompt_file}'. {prompt_format}")
 
         return (prompts, )
 
