@@ -13,6 +13,9 @@ EXTRA_MODEL_PATHS = """unit:
   clip_vision: clip_vision/
   loras: loras/
 """
+# the keys of a pickle of IPAdapter Plus and of the InstantX file for SD3.5 Large
+IPADAPTER_PLUS_SD = {"image_proj": {"proj.weight": torch.zeros(1)}, "ip_adapter": {"1.to_k_ip.weight": torch.zeros(1)}}
+IPADAPTER_SD35_SD = {"image_proj": {"time_embedding.linear_1.weight": torch.zeros(1)}, "ip_adapter": {"0.norm_ip.linear.weight": torch.zeros(1)}}
 
 
 @pytest.fixture
@@ -22,9 +25,10 @@ def models(pack, tmp_path, monkeypatch):
                  "extra/clip_vision/unit-clip-vision.safetensors", "extra/loras/unit-lora.safetensors"):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_bytes(b"")
+    torch.save(IPADAPTER_PLUS_SD, tmp_path / "models/ipadapter/ip-adapter-faceid_sd15.bin")
     folder_paths = pack.folder_paths
     monkeypatch.setattr(folder_paths, "filename_list_cache", {})
-    for name in ("ipadapter", "clip_vision", "loras"):
+    for name in ("ipadapter", "ipadapter-flux", "clip_vision", "loras"):
         monkeypatch.setitem(folder_paths.folder_names_and_paths, name, ([str(tmp_path / "models" / name)], folder_paths.supported_pt_extensions))
     import utils.extra_config
     (tmp_path / "extra_model_paths.yaml").write_text(EXTRA_MODEL_PATHS.format(base=tmp_path / "extra"))
@@ -141,7 +145,7 @@ def native_loads(pack, models, tmp_path, monkeypatch):
     for _, folder, ipadapter, clip_vision in NATIVE.values():
         (tmp_path / "models" / folder / ipadapter).write_bytes(b"")
         (tmp_path / "models" / "clip_vision" / clip_vision).write_bytes(b"")
-    monkeypatch.setitem(pack.folder_paths.folder_names_and_paths, "ipadapter-flux", ([str(tmp_path / "models" / "ipadapter-flux")], pack.folder_paths.supported_pt_extensions))
+    torch.save(IPADAPTER_SD35_SD, tmp_path / "models" / "ipadapter" / NATIVE["SD3.5 Large InstantX"][2])
     calls = []
     for loader in ("load_ipadapter_flux", "load_ipadapter_sd3"):
         monkeypatch.setattr(pack.regional_adapters, loader, lambda *inputs, loader=loader: calls.append((loader, *inputs)) or
@@ -175,7 +179,6 @@ def test_a_flux1_or_sd35_preset_gives_a_pipe_of_five_values_that_makes_the_entri
 ])
 def test_a_flux1_or_sd35_preset_whose_files_are_missing_names_each_with_the_folder_of_its_nodepack(pack, models, tmp_path, monkeypatch, preset, clip_vision, missing):
     (tmp_path / "models" / "ipadapter-flux").mkdir()
-    monkeypatch.setitem(pack.folder_paths.folder_names_and_paths, "ipadapter-flux", ([str(tmp_path / "models" / "ipadapter-flux")], pack.folder_paths.supported_pt_extensions))
     if clip_vision:
         (tmp_path / "models" / "clip_vision" / f"{NATIVE[preset][3]}").write_bytes(b"")
     with pytest.raises(Exception) as error:
@@ -246,7 +249,7 @@ def test_the_manual_helper_loads_the_picked_files(pack, models, loaded):
     assert (model, clip) == (("MODEL", "unit-lora.safetensors"), ("CLIP", "unit-lora.safetensors"))
     assert pipe[:4] == (ipadapter, model, clip_vision, insightface)
     assert (icache_key, ccache_key) == ("insightface-antelopev2-CUDA", "unit-clip-vision.safetensors")
-    assert labels(pack) == [("9", 3, "INSIGHTFACE")]
+    assert labels(pack) == [("9", 1, "IPADAPTER"), ("9", 3, "INSIGHTFACE")]
 
 
 def test_the_manual_helper_without_a_lora_or_insightface_passes_the_model_on_whatever_the_checkpoint(pack, models, loaded):
@@ -256,7 +259,7 @@ def test_the_manual_helper_without_a_lora_or_insightface_passes_the_model_on_wha
     assert [call[0] for call in loaded] == ["ipadapter", "clip_vision"]
     assert (insightface, model, clip_out, icache_key, ccache_key) == (None, "MODEL", clip, "", "")
     assert pipe[4]("other model") == "other model"
-    assert labels(pack) == [("9", 3, "INSIGHTFACE (N/A)")]
+    assert labels(pack) == [("9", 1, "IPADAPTER"), ("9", 3, "INSIGHTFACE (N/A)")]
 
 
 def test_both_helpers_ask_for_ipadapter_plus_before_anything_else(pack, models, monkeypatch):
@@ -268,6 +271,58 @@ def test_both_helpers_ask_for_ipadapter_plus_before_anything_else(pack, models, 
     with pytest.raises(Exception, match="install 'ComfyUI IPAdapter Plus'"):
         helpers.IPAdapterModelHelperManual().doit("MODEL", "ip-adapter-faceid_sd15.bin", CLIP_VISION, "None", False, 1.0, 1.0, "CPU", unique_id="9")
     assert labels(pack) == []
+
+
+# the entry of the Manual helper for the file of each FLUX.1 or SD3.5 preset
+MANUAL = {"FLUX.1 InstantX": "ip-adapter.bin (FLUX.1)", "FLUX.1 XLabs": "ip_adapter.safetensors (FLUX.1)", "SD3.5 Large InstantX": "InstantX-SD3.5-Large/ip-adapter.bin"}
+
+
+def test_the_manual_helper_lists_the_files_of_models_ipadapter_as_before_and_after_them_the_flux1_files_marked(pack, native_loads):
+    assert pack.model_nodes.IPAdapterModelHelperManual.INPUT_TYPES()["required"]["ipadapter_model"][0] == [
+        "InstantX-SD3.5-Large/ip-adapter.bin", "ip-adapter-faceid_sd15.bin", "unit/unit-ipadapter.safetensors", "ip-adapter.bin (FLUX.1)", "ip_adapter.safetensors (FLUX.1)"]
+
+
+@pytest.mark.parametrize("preset", list(NATIVE))
+def test_a_flux1_or_sd35_file_in_the_manual_helper_gives_what_its_preset_gives_without_ipadapter_plus(pack, native_loads, monkeypatch, preset):
+    import nodes
+    monkeypatch.delitem(nodes.NODE_CLASS_MAPPINGS, "IPAdapter", raising=False)
+    runs = []
+    for helper in (lambda: pack.model_nodes.IPAdapterModelHelper().doit("MODEL", preset, 0.6, 0.4, "CUDA", clip="CLIP", cache_mode="clip_vision only", unique_id="7"),
+                   lambda: pack.model_nodes.IPAdapterModelHelperManual().doit("MODEL", MANUAL[preset], NATIVE[preset][3], "None", True, 0.6, 0.4, "CUDA",
+                                                                              clip="CLIP", cache_mode="clip_vision only", unique_id="7")):
+        pack.prompt_server.sent.clear()
+        pipe, *outputs = helper()
+        (entry,) = pack.regional_nodes.RegionalAdapterNode.doit(pipe, 0.5, 0.1, 0.9, image="IMAGE", mask="MASK")
+        runs.append((type(pipe), tuple(pipe)[:4], pipe[4]("MODEL"), entry, outputs, sorted(labels(pack))))
+    assert runs[1] == runs[0]
+    assert native_loads[1] == native_loads[0]
+
+
+@pytest.mark.parametrize("sd,plain", [(IPADAPTER_SD35_SD, "load_ipadapter_sd3"), (IPADAPTER_PLUS_SD, "ipadapter")], ids=["the SD3.5 file", "an IPAdapter Plus file"])
+def test_a_name_in_models_ipadapter_and_in_a_flux1_folder_goes_to_the_loader_of_each_file(pack, native_loads, loaded, tmp_path, sd, plain):
+    torch.save(sd, tmp_path / "models" / "ipadapter" / "ip-adapter.bin")
+    helper = pack.model_nodes.IPAdapterModelHelperManual()
+    helper.doit("MODEL", "ip-adapter.bin (FLUX.1)", "sigclip_vision_patch14_384.safetensors", "None", False, 1.0, 1.0, "CPU", unique_id="9")
+    assert (native_loads, loaded) == ([("load_ipadapter_flux", "ip-adapter.bin", "sigclip_vision_patch14_384.safetensors", "none")], [])
+    native_loads.clear()
+    helper.doit("MODEL", "ip-adapter.bin", "sigclip_vision_patch14_384.safetensors", "None", False, 1.0, 1.0, "CPU", unique_id="9")
+    assert [call[:2] for call in native_loads + loaded] == [(plain, "ip-adapter.bin")] + ([("clip_vision", "sigclip_vision_patch14_384.safetensors")] if plain == "ipadapter" else [])
+
+
+@pytest.mark.parametrize("preset", ["FLUX.1 XLabs", "SD3.5 Large InstantX"])
+def test_a_flux1_or_sd35_file_in_the_manual_helper_applies_the_picked_lora_to_model_and_clip(pack, native_loads, loaded, preset):
+    pipe, _, _, _, model, clip, _, _ = pack.model_nodes.IPAdapterModelHelperManual().doit(
+        "MODEL", MANUAL[preset], NATIVE[preset][3], "unit-lora.safetensors", False, 0.6, 0.4, "CPU", clip="CLIP", unique_id="9")
+    assert loaded == [("lora", "MODEL", "CLIP", "unit-lora.safetensors", 0.6, 0.4)]
+    assert (model, clip, pipe[1]) == (("MODEL", "unit-lora.safetensors"), ("CLIP", "unit-lora.safetensors"), ("MODEL", "unit-lora.safetensors"))
+    assert [call[0] for call in native_loads] == ["load_ipadapter_flux" if preset.startswith("FLUX") else "load_ipadapter_sd3"]
+
+
+def test_the_manual_helper_labels_its_ipadapter_output_again_when_an_ipadapter_plus_file_follows_a_flux1_file(pack, native_loads, loaded):
+    helper = pack.model_nodes.IPAdapterModelHelperManual()
+    helper.doit("MODEL", "ip-adapter.bin (FLUX.1)", "sigclip_vision_patch14_384.safetensors", "None", False, 1.0, 1.0, "CPU", unique_id="9")
+    helper.doit("MODEL", "ip-adapter-faceid_sd15.bin", CLIP_VISION, "None", False, 1.0, 1.0, "CPU", unique_id="9")
+    assert {idx: label for _, idx, label in labels(pack)} == {1: "IPADAPTER", 2: "CLIP_VISION", 3: "INSIGHTFACE (N/A)", 4: "MODEL", 5: "CLIP"}
 
 
 PULID = "ip-adapter_pulid_sdxl_fp16.safetensors"

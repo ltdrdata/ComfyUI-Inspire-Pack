@@ -1467,9 +1467,21 @@ def apply_ipadapter_sd3(model, models, features, weight, start_at, end_at, mask)
     return model
 
 
+def is_ipadapter_sd3(sd):
+    return "time_embedding.linear_1.weight" in sd.get("image_proj", {}) and "0.norm_ip.linear.weight" in sd.get("ip_adapter", {})
+
+
+def is_ipadapter_sd3_file(ipadapter_file):
+    """Whether a file of models/ipadapter is the InstantX file for SD3.5 Large, by its keys. That file is a pickle: torch.load maps its
+    tensors instead of reading them. load_ipadapter_sd3 reads no .safetensors file, so none is one."""
+    if ipadapter_file.lower().endswith((".safetensors", ".sft")):
+        return False
+    return is_ipadapter_sd3(torch.load(folder_paths.get_full_path_or_raise("ipadapter", ipadapter_file), map_location="cpu", weights_only=True, mmap=True))
+
+
 def load_ipadapter_sd3(ipadapter_file, clip_vision_file, cache_mode):
     sd = comfy.utils.load_torch_file(folder_paths.get_full_path_or_raise("ipadapter", ipadapter_file), safe_load=True)
-    if "time_embedding.linear_1.weight" not in sd.get("image_proj", {}) or "0.norm_ip.linear.weight" not in sd.get("ip_adapter", {}):
+    if not is_ipadapter_sd3(sd):
         raise Exception(f"[Inspire Pack] {ipadapter_file} is not an IPAdapter SD3.5 model for SD3.5 Large")
     (clip_vision,) = load_adapter_models("IPAdapter SD3.5", cache_mode, clip_name=clip_vision_file)
     if clip_vision.model_type != "siglip_vision_model" or clip_vision.image_size != 384:

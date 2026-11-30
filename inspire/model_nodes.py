@@ -4,7 +4,7 @@ import os
 import server
 from .libs import utils
 from . import backend_support
-from .regional_adapters import InstantIDModels, adapter_families, load_adapter_models, load_native_ipadapter, load_pulid
+from .regional_adapters import InstantIDModels, adapter_families, is_ipadapter_sd3_file, load_adapter_models, load_native_ipadapter, load_pulid
 from .regional_nodes import NativeIPAdapterPipe, adapter_pipes
 from comfy import sdxl_clip
 import logging
@@ -52,6 +52,10 @@ native_presets = {
     "FLUX.1 XLabs":         ("IPAdapter FLUX", "ip_adapter", "ipadapter-flux", "xlabs/ipadapters", ("clip_vision_l", "clip-vit-large-patch14")),
     "SD3.5 Large InstantX": ("IPAdapter SD3.5", "ip-adapter", "ipadapter", "ipadapter", ("sigclip_vision_patch14_384",)),
     }
+
+# The mark of the FLUX.1 files in the list of the Manual helper. No file of models/ipadapter is listed under a name that ends so,
+# as each name there ends with the extension of its file.
+FLUX1_MARK = " (FLUX.1)"
 
 
 def lookup_model(model_dir, name):
@@ -155,14 +159,20 @@ class IPAdapterModelHelper:
         found = {os.path.splitext(os.path.basename(x))[0] for x in folder_paths.get_filename_list("clip_vision")}
         clipvision, ok2 = lookup_model("clip_vision", next((name for name in clipvision_names if name in found), clipvision_names[0]))
 
+        IPAdapterModelHelper.native_labels(unique_id, ok2)
+        require_files(preset, (("IP-Adapter", (ipadapter_name,), pack_folder, ok1), ("CLIP vision model", clipvision_names, "clip_vision", ok2)))
+        return IPAdapterModelHelper.load_native_files(model, clip, family, ipadapter, clipvision, cache_mode)
+
+    @staticmethod
+    def native_labels(unique_id, clipvision_ok):
         server.PromptServer.instance.send_sync("inspire-node-output-label", {"node_id": unique_id, "output_idx": 1, "label": "IPADAPTER (N/A)"})
-        server.PromptServer.instance.send_sync("inspire-node-output-label", {"node_id": unique_id, "output_idx": 2, "label": "CLIP_VISION" if ok2 == "OK" else f"CLIP_VISION ({ok2})"})
+        server.PromptServer.instance.send_sync("inspire-node-output-label", {"node_id": unique_id, "output_idx": 2, "label": "CLIP_VISION" if clipvision_ok == "OK" else f"CLIP_VISION ({clipvision_ok})"})
         server.PromptServer.instance.send_sync("inspire-node-output-label", {"node_id": unique_id, "output_idx": 3, "label": "INSIGHTFACE (N/A)"})
         server.PromptServer.instance.send_sync("inspire-node-output-label", {"node_id": unique_id, "output_idx": 4, "label": "MODEL"})
         server.PromptServer.instance.send_sync("inspire-node-output-label", {"node_id": unique_id, "output_idx": 5, "label": "CLIP"})
 
-        require_files(preset, (("IP-Adapter", (ipadapter_name,), pack_folder, ok1), ("CLIP vision model", clipvision_names, "clip_vision", ok2)))
-
+    @staticmethod
+    def load_native_files(model, clip, family, ipadapter, clipvision, cache_mode):
         pipe = load_native_ipadapter(family, ipadapter, clipvision, cache_mode)
         ccache_key = clipvision if cache_mode in ["clip_vision only", "all"] else ""
         return NativeIPAdapterPipe(pipe, model, pipe.clip_vision), None, pipe.clip_vision, None, model, clip, "", ccache_key
@@ -227,7 +237,10 @@ class IPAdapterModelHelperManual(IPAdapterModelHelper):
         return {
             "required": {
                 "model": ("MODEL",),
-                "ipadapter_model": (folder_paths.get_filename_list("ipadapter"),),
+                "ipadapter_model": (folder_paths.get_filename_list("ipadapter") + [name + FLUX1_MARK for name in folder_paths.get_filename_list("ipadapter-flux")],
+                                    {"tooltip": "The files marked (FLUX.1), of models/ipadapter-flux and models/xlabs/ipadapters, and the InstantX file for SD3.5 Large are "
+                                                "the IP-Adapters that Inspire implements itself; their pipe goes to Regional Adapter only. The InstantX file for FLUX.1: "
+                                                "set end_at of Regional Adapter to 0.7, a later end_at lays vertical stripes over the picture."}),
                 "clip_vision_model": (folder_paths.get_filename_list("clip_vision"),),
                 "lora_model": (["None"] + folder_paths.get_filename_list("loras"),),
                 "is_insightface": ("BOOLEAN", {"default": False}),
@@ -244,12 +257,20 @@ class IPAdapterModelHelperManual(IPAdapterModelHelper):
         }
 
     def doit(self, model, ipadapter_model, clip_vision_model, lora_model, is_insightface, lora_strength_model, lora_strength_clip, insightface_provider, clip=None, cache_mode="none", unique_id=None, insightface_model_name='buffalo_l'):
+        lora = None if lora_model == "None" else lora_model
+        family = "IPAdapter FLUX" if ipadapter_model.endswith(FLUX1_MARK) else "IPAdapter SD3.5" if is_ipadapter_sd3_file(ipadapter_model) else None
+        if family is not None:
+            self.native_labels(unique_id, "OK")
+            if lora is not None:
+                model, clip = nodes.LoraLoader().load_lora(model=model, clip=clip, lora_name=lora, strength_model=lora_strength_model, strength_clip=lora_strength_clip)
+            return self.load_native_files(model, clip, family, ipadapter_model.removesuffix(FLUX1_MARK), clip_vision_model, cache_mode)
+
         if 'IPAdapter' not in nodes.NODE_CLASS_MAPPINGS:
             utils.try_install_custom_node('https://github.com/cubiq/ComfyUI_IPAdapter_plus',
                                           "To use 'IPAdapterModelHelper' node, 'ComfyUI IPAdapter Plus' extension is required.")
             raise Exception("[ERROR] To use IPAdapterModelHelper, you need to install 'ComfyUI IPAdapter Plus'")
 
-        lora = None if lora_model == "None" else lora_model
+        server.PromptServer.instance.send_sync("inspire-node-output-label", {"node_id": unique_id, "output_idx": 1, "label": "IPADAPTER"})
         return self.load_models(model, clip, ipadapter_model, clip_vision_model, lora, is_insightface, lora_strength_model, lora_strength_clip, insightface_provider, cache_mode, unique_id, insightface_model_name)
 
 
