@@ -98,7 +98,7 @@ class LoadImagesFromDirBatch:
         # Filter files by extension
         valid_extensions = ['.jpg', '.jpeg', '.png', '.webp']
         if jxl:
-            valid_extensions.extend('.jxl')
+            valid_extensions.append('.jxl')
         dir_files = [f for f in dir_files if any(f.lower().endswith(ext) for ext in valid_extensions)]
 
         dir_files = sort_by(dir_files, directory, sort_method)
@@ -119,7 +119,7 @@ class LoadImagesFromDirBatch:
         has_non_empty_mask = False
 
         for image_path in dir_files:
-            if os.path.isdir(image_path) and os.path.ex:
+            if os.path.isdir(image_path):
                 continue
             if limit_images and image_count >= image_load_cap:
                 break
@@ -209,7 +209,7 @@ class LoadImagesFromDirList:
         # Filter files by extension
         valid_extensions = ['.jpg', '.jpeg', '.png', '.webp']
         if jxl:
-            valid_extensions.extend('.jxl')
+            valid_extensions.append('.jxl')
         dir_files = [f for f in dir_files if any(f.lower().endswith(ext) for ext in valid_extensions)]
 
         dir_files = sort_by(dir_files, directory, sort_method)
@@ -228,7 +228,7 @@ class LoadImagesFromDirList:
         image_count = 0
 
         for image_path in dir_files:
-            if os.path.isdir(image_path) and os.path.ex:
+            if os.path.isdir(image_path):
                 continue
             if limit_images and image_count >= image_load_cap:
                 break
