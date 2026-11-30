@@ -10,6 +10,7 @@ SIZE, RANK = 4, 2
 SD15_BLOCKS_IN_VECTOR_ORDER = ([f"input_blocks.{n}.1.proj_in" for n in (1, 2, 4, 5, 7, 8)] + ["middle_block.1.proj_in"]
                                + [f"output_blocks.{n}.1.proj_in" for n in range(3, 12)])
 OUTSIDE = "out.2"
+SD3_WEIGHTS = ["joint_blocks.0.context_block.attn.qkv", "joint_blocks.0.x_block.attn.qkv", "context_embedder"]
 TEXT = "clip_l.transformer.text_model.encoder.layers.0.mlp.fc1"
 ONES = ",".join(["1"] * 17)
 
@@ -27,13 +28,12 @@ def module(keys):
     return root
 
 
-@pytest.fixture
-def tiny(pack):
+def tiny_models(unet_weights):
     import comfy.model_patcher
     import comfy.sd
     torch.manual_seed(0)
     cpu = torch.device("cpu")
-    unet = module(["diffusion_model." + key for key in SD15_BLOCKS_IN_VECTOR_ORDER + [OUTSIDE]])
+    unet = module(["diffusion_model." + key for key in unet_weights])
     unet.model_config = SimpleNamespace(unet_config={})
     clip = comfy.sd.CLIP(no_init=True)
     clip.cond_stage_model = module([TEXT])
@@ -41,10 +41,20 @@ def tiny(pack):
     clip.tokenizer, clip.tokenizer_metadata, clip.tokenizer_options = None, {}, {}
     clip.layer_idx, clip.use_clip_schedule, clip.apply_hooks_to_conds = None, False, None
     lora = {}
-    for key, name in [(key, "lora_unet_" + key.replace(".", "_")) for key in SD15_BLOCKS_IN_VECTOR_ORDER + [OUTSIDE]] + [(TEXT, "lora_te_text_model_encoder_layers_0_mlp_fc1")]:
+    for key, name in [(key, "lora_unet_" + key.replace(".", "_")) for key in unet_weights] + [(TEXT, "lora_te_text_model_encoder_layers_0_mlp_fc1")]:
         lora[name + ".lora_up.weight"] = torch.randn(SIZE, RANK)
         lora[name + ".lora_down.weight"] = torch.randn(RANK, SIZE)
     return SimpleNamespace(model=comfy.model_patcher.ModelPatcher(unet, cpu, cpu), clip=clip, lora=lora)
+
+
+@pytest.fixture
+def tiny(pack):
+    return tiny_models(SD15_BLOCKS_IN_VECTOR_ORDER + [OUTSIDE])
+
+
+@pytest.fixture
+def tiny_sd3(pack):
+    return tiny_models(SD3_WEIGHTS)
 
 
 def weights(model, clip):
@@ -150,12 +160,16 @@ def test_the_preset_combo_lists_the_shipped_presets(pack):
     assert lbw_module.XYInput_LoraBlockWeight.INPUT_TYPES()["required"]["preset"][0] == ["Preset"] + presets()
 
 
+def saved_lora(pack, lora, folder, monkeypatch):
+    import comfy.utils
+    comfy.utils.save_torch_file(lora, str(folder / "unit-tiny.safetensors"))
+    monkeypatch.setitem(pack.folder_paths.folder_names_and_paths, "loras", ([str(folder)], {".safetensors"}))
+    return "unit-tiny.safetensors"
+
+
 @pytest.fixture
 def lora_file(pack, tiny, tmp_path, monkeypatch):
-    import comfy.utils
-    comfy.utils.save_torch_file(tiny.lora, str(tmp_path / "unit-tiny.safetensors"))
-    monkeypatch.setitem(pack.folder_paths.folder_names_and_paths, "loras", ([str(tmp_path)], {".safetensors"}))
-    return "unit-tiny.safetensors"
+    return saved_lora(pack, tiny.lora, tmp_path, monkeypatch)
 
 
 def test_make_and_apply_lbw_give_what_the_loader_gives(pack, tiny, lora_file):
@@ -168,6 +182,26 @@ def test_make_and_apply_lbw_give_what_the_loader_gives(pack, tiny, lora_file):
     expected = weights(model, clip)
     for key in expected:
         torch.testing.assert_close(applied[key], expected[key])
+
+
+@pytest.mark.parametrize("base", ["1", "0.5", "0"])
+def test_an_sd3_lora_patches_its_context_weights_into_the_model_and_its_text_encoder_weights_into_the_clip(pack, tiny_sd3, tmp_path, monkeypatch, base):
+    vector = ",".join([base] + ["1"] * 11)
+    nodes = pack.lora_block_weight
+    lora_name = saved_lora(pack, tiny_sd3.lora, tmp_path, monkeypatch)
+    loaded, populated = lbw(pack, tiny_sd3, vector)
+    lbw_model, _ = nodes.MakeLBW().doit(tiny_sd3.model, tiny_sd3.clip, lora_name, False, 0, 4.0, 1.0, "Preset", vector)
+    applied = weights(*nodes.ApplyLBW.doit(tiny_sd3.model, tiny_sd3.clip, 0.8, 0.5, lbw_model))
+    assert populated == base
+    ratio, unpatched = float(base), weights(tiny_sd3.model, tiny_sd3.clip)
+    expected = comfy_lora(tiny_sd3, 0.8 * ratio, 0.5 * ratio)
+    for got in (loaded, applied):
+        for key in SD3_WEIGHTS + [TEXT]:
+            if ratio:
+                assert not torch.equal(got[key], unpatched[key]), key
+                torch.testing.assert_close(got[key], expected[key])
+            else:
+                assert torch.equal(got[key], unpatched[key]), key
 
 
 def test_the_loader_passes_the_model_on_when_bypassed_or_at_zero_strength(pack, tiny, lora_file):

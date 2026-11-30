@@ -478,15 +478,15 @@ class LoraLoaderBlockWeight:
 
         muted_weights = set(muted_weights)
 
+        by_ratio = {}
         for k, v in block_weights.items():
             weights, ratio = v
+            if k not in muted_weights:
+                by_ratio.setdefault(ratio, {})[k] = weights
 
-            if k in muted_weights:
-                pass
-            elif 'text' in k or 'encoder' in k:
-                new_clip.add_patches({k: weights}, strength_clip * ratio)
-            else:
-                new_modelpatcher.add_patches({k: weights}, strength_model * ratio)
+        for ratio, patches in by_ratio.items():
+            new_modelpatcher.add_patches(patches, strength_model * ratio)
+            new_clip.add_patches(patches, strength_clip * ratio)
 
         return new_modelpatcher, new_clip, populated_vector
 
@@ -540,15 +540,15 @@ class ApplyLBW:
 
         muted_weights = set(muted_weights)
 
+        by_ratio = {}
         for k, v in block_weights.items():
             weights, ratio = v
+            if k not in muted_weights:
+                by_ratio.setdefault(ratio, {})[k] = weights
 
-            if k in muted_weights:
-                pass
-            elif 'text' in k or 'encoder' in k:
-                new_clip.add_patches({k: weights}, strength_clip * ratio)
-            else:
-                new_modelpatcher.add_patches({k: weights}, strength_model * ratio)
+        for ratio, patches in by_ratio.items():
+            new_modelpatcher.add_patches(patches, strength_model * ratio)
+            new_clip.add_patches(patches, strength_clip * ratio)
 
         return new_modelpatcher, new_clip
 
