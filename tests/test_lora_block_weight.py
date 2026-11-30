@@ -184,3 +184,62 @@ def test_lora_block_info_counts_the_weights_of_each_block(pack, tiny, lora_file)
     assert "[Middle blocks] (1, Subs=1)" in text and " MID1: 1\n" in text
     assert "[Output blocks] (9, Subs=9)" in text and " OUT11: 1\n" in text
     assert "[Base blocks] (2, Subs=2)" in text and " TXT_ENC0: 1\n" in text and " out.2.weight\n" in text
+
+
+def hooked(tiny, hooks):
+    import comfy.hooks
+    found = {}
+    for patcher, prefix, target in ((tiny.model, "diffusion_model.", comfy.hooks.EnumWeightTarget.Model), (tiny.clip.patcher, "", comfy.hooks.EnumWeightTarget.Clip)):
+        patcher = patcher.clone()
+        patcher.register_all_hook_patches(hooks, comfy.hooks.create_target_dict(target))
+        patcher.patch_hooks(hooks)
+        found.update({key[len(prefix):-len(".weight")]: value.clone() for key, value in patcher.model.state_dict().items()})
+        patcher.unpatch_hooks()
+    return found
+
+
+def make_lbw(pack, tiny, lora_file, vector):
+    return pack.lora_block_weight.MakeLBW().doit(tiny.model, tiny.clip, lora_file, False, 0, 4.0, 1.0, "Preset", vector)[0]
+
+
+def assert_same_weights(got, expected):
+    assert got.keys() == expected.keys()
+    for key in expected:
+        torch.testing.assert_close(got[key], expected[key])
+
+
+HOOK_VECTOR = "0.5,1,0,1,1,1,1,1,0.25,1,1,1,1,1,1,1,2"
+
+
+def test_create_hook_lbw_patches_as_apply_lbw(pack, tiny, lora_file):
+    nodes = pack.lora_block_weight
+    lbw_model = make_lbw(pack, tiny, lora_file, HOOK_VECTOR)
+    hooks, = nodes.CreateHookLBW.doit(lbw_model, 0.8, 0.5)
+    got = hooked(tiny, hooks)
+    assert_same_weights(got, weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, lbw_model)))
+    base = weights(tiny.model, tiny.clip)
+    assert torch.equal(got[SD15_BLOCKS_IN_VECTOR_ORDER[1]], base[SD15_BLOCKS_IN_VECTOR_ORDER[1]])
+    assert all(not torch.equal(got[key], base[key]) for key in base if key != SD15_BLOCKS_IN_VECTOR_ORDER[1])
+
+
+def test_a_hook_keyframe_scales_the_lbw_hooks(pack, tiny, lora_file):
+    from comfy_extras.nodes_hooks import CreateHookKeyframe, SetHookKeyframes
+    nodes = pack.lora_block_weight
+    lbw_model = make_lbw(pack, tiny, lora_file, HOOK_VECTOR)
+    hooks, = nodes.CreateHookLBW.doit(lbw_model, 0.8, 0.5)
+    hook_kf, = CreateHookKeyframe().create_hook_keyframe(0.5, 0.0)
+    half, = SetHookKeyframes().set_hook_keyframes(hooks, hook_kf)
+    assert_same_weights(hooked(tiny, half), weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.4, 0.25, lbw_model)))
+
+
+def test_create_hook_lbw_keeps_the_prev_hooks(pack, tiny, lora_file):
+    nodes = pack.lora_block_weight
+    first_lbw = make_lbw(pack, tiny, lora_file, "1,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1")
+    second_lbw = make_lbw(pack, tiny, lora_file, HOOK_VECTOR)
+    first, = nodes.CreateHookLBW.doit(first_lbw, 0.8, 0.5)
+    first_weights = hooked(tiny, first)
+    both, = nodes.CreateHookLBW.doit(second_lbw, 0.3, 0.7, prev_hooks=first)
+    model, clip = nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first_lbw)
+    assert_same_weights(hooked(tiny, both), weights(*nodes.ApplyLBW.doit(model, clip, 0.3, 0.7, second_lbw)))
+    assert_same_weights(hooked(tiny, first), first_weights)
+    assert_same_weights(hooked(tiny, nodes.CreateHookLBW.doit(second_lbw, 0.0, 0.0, prev_hooks=first)[0]), first_weights)

@@ -26,6 +26,8 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
   * Apply LoRA Block Weight: Apply LBW_MODEL to MODEL and CLIP
   * Save LoRA Block Weight: Save LBW_MODEL as a .lbw.safetensors file
   * Load LoRA Block Weight: Load LBW_MODEL from .lbw.safetensors file
+  * Create Hook LoRA Block Weight: Turn LBW_MODEL into HOOKS for the hook nodes of ComfyUI, such as `Set CLIP Hooks`, `Cond Set Props` and `Set Hook Keyframes`. `strength_model`, `strength_clip` and `prev_hooks` work as in `Create Hook LoRA`.
+      * Use the HOOKS with a MODEL and CLIP the LoRA is not applied to. With `LoRA Loader (Block Weight)` or `Apply LoRA Block Weight` for the same LoRA, the LoRA is applied twice.
 
 
 ### SEGS Supports nodes - This is a node that supports ApplyControlNet (SEGS) from the Impact Pack.

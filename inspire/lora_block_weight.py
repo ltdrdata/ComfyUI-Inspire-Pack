@@ -1,6 +1,7 @@
 import folder_paths
 import comfy.utils
 import comfy.lora
+import comfy.hooks
 import os
 import torch
 import numpy as np
@@ -549,6 +550,50 @@ class ApplyLBW:
                 new_modelpatcher.add_patches({k: weights}, strength_model * ratio)
 
         return new_modelpatcher, new_clip
+
+
+class CreateHookLBW:
+    @classmethod
+    def INPUT_TYPES(s):
+        return {"required": {
+                    "lbw_model": ("LBW_MODEL",),
+                    "strength_model": ("FLOAT", {"default": 1.0, "min": -20.0, "max": 20.0, "step": 0.01}),
+                    "strength_clip": ("FLOAT", {"default": 1.0, "min": -20.0, "max": 20.0, "step": 0.01}),
+                },
+                "optional": {
+                    "prev_hooks": ("HOOKS",),
+                }}
+
+    RETURN_TYPES = ("HOOKS",)
+    FUNCTION = "doit"
+
+    CATEGORY = "InspirePack/LoraBlockWeight"
+
+    DESCRIPTION = "Turn LBW_MODEL into HOOKS for the hook nodes of ComfyUI. Use the HOOKS with a MODEL and CLIP the LoRA is not applied to."
+
+    @staticmethod
+    def doit(lbw_model, strength_model, strength_clip, prev_hooks=None):
+        if prev_hooks is None:
+            prev_hooks = comfy.hooks.HookGroup()
+
+        if strength_model == 0 and strength_clip == 0:
+            return (prev_hooks,)
+
+        # a WeightHook has one strength, so the weights of each ratio get a hook of their own.
+        # each target takes only the keys of its own model, as with Create Hook LoRA.
+        patches_by_ratio = {}
+        for k, (weights, ratio) in lbw_model['blocks'].items():
+            patches_by_ratio.setdefault(ratio, {})[k] = weights
+
+        hooks = comfy.hooks.HookGroup()
+        for ratio, patches in patches_by_ratio.items():
+            hook = comfy.hooks.WeightHook(strength_model=strength_model * ratio, strength_clip=strength_clip * ratio)
+            hook.weights = patches
+            hook.weights_clip = patches
+            hook.need_weight_init = False
+            hooks.add(hook)
+
+        return (prev_hooks.clone_and_combine(hooks),)
 
 
 class XY_Capsule_LoraBlockWeight:
@@ -1133,6 +1178,7 @@ NODE_CLASS_MAPPINGS = {
     "LoraBlockInfo //Inspire": LoraBlockInfo,
     "MakeLBW //Inspire": MakeLBW,
     "ApplyLBW //Inspire": ApplyLBW,
+    "CreateHookLBW //Inspire": CreateHookLBW,
     "SaveLBW //Inspire": SaveLBW,
     "LoadLBW //Inspire": LoadLBW,
 }
@@ -1143,6 +1189,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LoraBlockInfo //Inspire": "LoRA Block Info",
     "MakeLBW //Inspire": "Make LoRA Block Weight",
     "ApplyLBW //Inspire": "Apply LoRA Block Weight",
+    "CreateHookLBW //Inspire": "Create Hook LoRA Block Weight",
     "SaveLBW //Inspire": "Save LoRA Block Weight",
     "LoadLBW //Inspire": "Load LoRA Block Weight",
 }
