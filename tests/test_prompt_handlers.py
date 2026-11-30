@@ -117,6 +117,66 @@ def test_the_workflow_saved_with_the_picture_reproduces_the_seed(pack, mode):
         assert saved(data, 1) == [100, False, "increment", "7"]
 
 
+INNER = "5c8a2323-3962-42a4-be50-8ac3215cf956"
+OUTER = "7b7e3e39-abbc-4a59-809b-6e60f27b8d4a"
+
+
+def subgraphed(hosts):
+    """Subgraph nodes `hosts` of one subgraph that holds Seed Logger 4 and KSampler 5, as frontend 1.59 saves them: the seed
+    of the KSampler is promoted to the widget seed_1 of each subgraph node, the seed of the Seed Logger is not."""
+    prompt = {"1": {"class_type": GS, "inputs": {"value": 100, "mode": True, "action": "increment for each node", "last_seed": "7"}}}
+    workflow = {
+        "nodes": [{"id": 1, "type": GS, "widgets_values": [100, True, "increment for each node", "7"]}],
+        "definitions": {"subgraphs": [{"id": INNER, "nodes": [{"id": 4, "type": "SeedLogger //Inspire", "widgets_values": [2, "fixed", "", 3]},
+                                                              {"id": 5, "type": "KSampler", "widgets_values": [3, "fixed", 20, 8, "euler", "normal", 1]}]}]},
+        "widget_idx_map": {},
+    }
+    for host in hosts:
+        prompt[f"{host}:4"] = {"class_type": "SeedLogger //Inspire", "inputs": {"seed": 2, "seeds": "", "limit": 3}}
+        prompt[f"{host}:5"] = {"class_type": "KSampler", "inputs": {"seed": 3, "sampler_name": "euler", "scheduler": "normal"}}
+        workflow["nodes"].append({"id": host, "type": INNER, "widgets_values": [3]})
+        workflow["widget_idx_map"][f"{host}:4"] = {"seed": 0}
+        workflow["widget_idx_map"][f"{host}:5"] = {"seed": 0, "sampler_name": 4, "scheduler": 5, "promoted_seed": [[str(host), 0]]}
+    return prompt, workflow
+
+
+def definition(data, subgraph_id):
+    (found,) = [d for d in data["extra_data"]["extra_pnginfo"]["workflow"]["definitions"]["subgraphs"] if d["id"] == subgraph_id]
+    return {node["id"]: node["widgets_values"] for node in found["nodes"]}
+
+
+def test_the_workflow_saved_with_the_picture_holds_a_promoted_seed_on_its_subgraph_node(pack):
+    data = submit(pack, *subgraphed([8]))
+    used = {key: data["prompt"][key]["inputs"]["seed"] for key in ("8:4", "8:5")}
+    assert used == {"8:4": 101, "8:5": 102}
+    assert saved(data, 8) == [102]
+    assert definition(data, INNER) == {4: [101, "fixed", "", 3], 5: [102, "fixed", 20, 8, "euler", "normal", 1]}
+    assert events(pack, "inspire-global-seed")[0]["seed_map"] == used
+
+
+def test_two_subgraph_nodes_of_one_subgraph_each_save_their_own_seed(pack):
+    data = submit(pack, *subgraphed([8, 9]))
+    assert data["prompt"]["8:5"]["inputs"]["seed"] != data["prompt"]["9:5"]["inputs"]["seed"]
+    assert saved(data, 8) == [data["prompt"]["8:5"]["inputs"]["seed"]]
+    assert saved(data, 9) == [data["prompt"]["9:5"]["inputs"]["seed"]]
+
+
+def test_a_seed_promoted_through_a_subgraph_inside_a_subgraph_is_saved_on_both_subgraph_nodes(pack):
+    prompt, workflow = subgraphed([8])
+    # Subgraph node 9 holds subgraph node 8: the seed of the Seed Logger is promoted to seed of 8 and on to seed of 9.
+    prompt = {key.replace("8:", "9:8:"): node for key, node in prompt.items()}
+    host = workflow["nodes"].pop()
+    host["widgets_values"] = [2, 3]
+    workflow["nodes"].append({"id": 9, "type": OUTER, "widgets_values": [5555]})
+    workflow["definitions"]["subgraphs"].append({"id": OUTER, "nodes": [host]})
+    workflow["widget_idx_map"] = {"9:8:4": {"seed": 0, "promoted_seed": [["9:8", 0], ["9", 0]]},
+                                  "9:8:5": {"seed": 0, "sampler_name": 4, "scheduler": 5, "promoted_seed": [["9:8", 1]]}}
+    data = submit(pack, prompt, workflow)
+    assert (data["prompt"]["9:8:4"]["inputs"]["seed"], data["prompt"]["9:8:5"]["inputs"]["seed"]) == (101, 102)
+    assert saved(data, 9) == [101]
+    assert definition(data, OUTER) == {8: [101, 102]}
+
+
 def test_global_seed_value_replaces_its_placeholder_in_text(pack):
     prompt, workflow = seeded(100, True, "increment")
     prompt["7"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "seed_$GlobalSeed.value$_x"}}
