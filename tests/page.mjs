@@ -11,8 +11,10 @@ export async function openPage(frontend, ...files) {
     const page = ++pages;
     globalThis.inspireTestPages[page] = frontend;
     globalThis.app = frontend['/scripts/app.js']?.app;
+    const modules = [];
     for (const file of files)
-        await import(new URL(`../js/${file}?page=${page}`, import.meta.url));
+        modules.push(await import(new URL(`../js/${file}?page=${page}`, import.meta.url)));
+    return modules;
 }
 
 export function makeApi({ fetchApi = async () => ({ json: async () => ({}) }), queuePrompt = async () => ({}) } = {}) {

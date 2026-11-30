@@ -1,6 +1,8 @@
+import copy
 import traceback
 
 import comfy
+import comfy.utils
 import nodes
 import torch
 import re
@@ -239,6 +241,20 @@ class FromIPAdapterPipe:
         return ipadapter, model, clip_vision, insightface
 
 
+def own_replace_patches(model):
+    """A clone of `model` to hand to an apply function of IPAdapter Plus or ComfyUI InstantID, with its own copy of each
+    replace patch that keeps its entries in lists. Those functions add() to the patch they find on the model they are given, and since
+    ComfyUI 0.14.0 a clone shares that object with the model it came from, which can be the cached output of a node."""
+    model = model.clone()
+    for patches in model.model_options["transformer_options"].get("patches_replace", {}).values():
+        for key, patch in patches.items():
+            state = getattr(patch, "__dict__", None)
+            if state and any(isinstance(value, (list, dict)) for value in state.values()):
+                patches[key] = copy.copy(patch)
+                patches[key].__dict__.update(comfy.utils.deepcopy_list_dict(state))
+    return model
+
+
 class IPAdapterConditioning:
     def __init__(self, mask, weight, weight_type, noise=None, image=None, neg_image=None, embeds=None, start_at=0.0, end_at=1.0, combine_embeds='concat', unfold_batch=False, weight_v2=False, neg_embeds=None):
         self.mask = mask
@@ -263,6 +279,7 @@ class IPAdapterConditioning:
                                           "To use 'Regional IPAdapter' node, 'ComfyUI IPAdapter Plus' extension is required.")
             raise Exception("[ERROR] To use IPAdapterModelHelper, you need to install 'ComfyUI IPAdapter Plus'")
 
+        model = own_replace_patches(model)
         if self.embeds is None:
             obj = nodes.NODE_CLASS_MAPPINGS['IPAdapterAdvanced']
             model = obj().apply_ipadapter(model=model, ipadapter=ipadapter, weight=self.weight, weight_type=self.weight_type,
@@ -317,6 +334,7 @@ class RegionalIPAdapterMask:
             }
         }
 
+    DEPRECATED = True
     RETURN_TYPES = ("REGIONAL_IPADAPTER", )
     FUNCTION = "doit"
 
@@ -351,6 +369,7 @@ class RegionalIPAdapterColorMask:
             }
         }
 
+    DEPRECATED = True
     RETURN_TYPES = ("REGIONAL_IPADAPTER", "MASK")
     FUNCTION = "doit"
 
@@ -382,6 +401,7 @@ class RegionalIPAdapterEncodedMask:
             }
         }
 
+    DEPRECATED = True
     RETURN_TYPES = ("REGIONAL_IPADAPTER", )
     FUNCTION = "doit"
 
@@ -413,6 +433,7 @@ class RegionalIPAdapterEncodedColorMask:
             }
         }
 
+    DEPRECATED = True
     RETURN_TYPES = ("REGIONAL_IPADAPTER", "MASK")
     FUNCTION = "doit"
 
@@ -434,6 +455,7 @@ class ApplyRegionalIPAdapters:
                     },
                 }
 
+    DEPRECATED = True
     RETURN_TYPES = ("MODEL", )
     FUNCTION = "doit"
 
@@ -442,6 +464,9 @@ class ApplyRegionalIPAdapters:
     @staticmethod
     def doit(**kwargs):
         ipadapter_pipe = kwargs['ipadapter_pipe']
+        if isinstance(ipadapter_pipe, NativeIPAdapterPipe):
+            raise Exception("[Inspire Pack] Apply Regional IPAdapters: a FLUX.1 or SD3.5 preset of IPAdapter Model Helper is applied by "
+                            "Regional Adapter and Apply Regional Adapters.")
         ipadapter, model, clip_vision, insightface, lora_loader = ipadapter_pipe
 
         del kwargs['ipadapter_pipe']
@@ -451,6 +476,228 @@ class ApplyRegionalIPAdapters:
             model = v.doit(ipadapter_pipe)
 
         return (model, )
+
+
+class RegionalAdapter:
+    """A REGIONAL_ADAPTER entry: `apply_model(model) -> model`, `apply_conditioning(positive, negative) -> (positive, negative)`
+    that changes the prompt itself, and `region_conditioning(positive, negative) -> (positive, negative)` that gives the region
+    its own copies of the prompt, the positive one limited to `mask`. Each part may be None.
+    Without a mask the entry covers the whole picture."""
+    def __init__(self, mask, apply_model=None, apply_conditioning=None, region_conditioning=None):
+        self.mask = mask
+        self.apply_model = apply_model
+        self.apply_conditioning = apply_conditioning
+        self.region_conditioning = region_conditioning
+
+
+# The pipe type of each kind of adapter: IPAdapter Model Helper gives IPADAPTER_PIPE, the helper of each other kind the pipe of its
+# kind. Regional Adapter takes any of them.
+adapter_pipes = {"IPAdapter": "IPADAPTER_PIPE", "PuLID": "PULID_PIPE", "InstantID": "INSTANTID_PIPE", "Redux": "REDUX_PIPE"}
+
+
+def require_image(family, image):
+    if image is None:
+        raise Exception(f"[Inspire Pack] Regional Adapter ({family}): link `image`, the reference picture.")
+
+
+class IPAdapterPipe(tuple):
+    """An IPADAPTER_PIPE of IPAdapter Plus with the settings of IPAdapter Pipe Options. It is still the tuple of the five values of
+    the pipe for the nodes that unpack one."""
+    def __new__(cls, pipe, weight_type, weight_v2=1.0, combine_embeds="concat", neg_image=None, embeds=None, neg_embeds=None):
+        self = super().__new__(cls, pipe)
+        self.weight_type = weight_type
+        self.weight_v2 = weight_v2
+        self.combine_embeds = combine_embeds
+        self.neg_image = neg_image
+        self.embeds = embeds
+        self.neg_embeds = neg_embeds
+        return self
+
+    def entry(self, image, mask, weight, start_at, end_at):
+        """IPAdapter Plus as Regional IPAdapter Mask or, with embeds, as Regional IPAdapter Encoded Mask applies it, on the model
+        that Apply Regional Adapters hands it."""
+        if self.embeds is None:
+            require_image("IPAdapter Plus", image)
+        ipadapter, _, clip_vision, insightface, lora_loader = self
+        cond = IPAdapterConditioning(mask, weight, self.weight_type, image=image, neg_image=self.neg_image, embeds=self.embeds, start_at=start_at, end_at=end_at,
+                                     combine_embeds=self.combine_embeds, weight_v2=self.weight_v2, neg_embeds=self.neg_embeds)
+
+        def apply_model(model):
+            return cond.doit((ipadapter, model, clip_vision, insightface, lora_loader))
+
+        return RegionalAdapter(mask, apply_model=apply_model)
+
+
+class NativeIPAdapterPipe(tuple):
+    """The IPADAPTER_PIPE of a FLUX.1 or SD3.5 preset of IPAdapter Model Helper, an IP-Adapter that Inspire implements itself: the
+    five values of a pipe, with no IPAdapter Plus model and no InsightFace, for the nodes that unpack one, and the pipe of its kind,
+    which makes the entries."""
+    def __new__(cls, kind_pipe, model, clip_vision):
+        self = super().__new__(cls, (None, model, clip_vision, None, lambda x: x))
+        self.kind_pipe = kind_pipe
+        return self
+
+    def entry(self, image, mask, weight, start_at, end_at):
+        return self.kind_pipe.entry(image, mask, weight, start_at, end_at)
+
+
+class IPAdapterPipeOptions:
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "ipadapter_pipe": ("IPADAPTER_PIPE",),
+                "weight_type": (IPADAPTER_WEIGHT_TYPES(), ),
+                "weight_v2": ("FLOAT", {"default": 1.0, "min": -1, "max": 3, "step": 0.05}),
+                "combine_embeds": (["concat", "add", "subtract", "average", "norm average"],),
+            },
+            "optional": {
+                "neg_image": ("IMAGE",),
+                "embeds": ("EMBEDS",),
+                "neg_embeds": ("EMBEDS",),
+            }
+        }
+
+    RETURN_TYPES = ("IPADAPTER_PIPE",)
+    FUNCTION = "doit"
+
+    CATEGORY = "InspirePack/Regional"
+
+    @staticmethod
+    def doit(ipadapter_pipe, weight_type, weight_v2, combine_embeds, neg_image=None, embeds=None, neg_embeds=None):
+        if isinstance(ipadapter_pipe, NativeIPAdapterPipe):
+            logging.warning("[Inspire Pack] IPAdapter Pipe Options: these are options of IPAdapter Plus; the FLUX.1 and SD3.5 presets do not use them.")
+            return (ipadapter_pipe, )
+        return (IPAdapterPipe(ipadapter_pipe, weight_type, weight_v2, combine_embeds, neg_image, embeds, neg_embeds), )
+
+
+def adapter_entry(adapter_pipe, image, mask, weight, start_at, end_at):
+    """The REGIONAL_ADAPTER entry of one reference from the pipe of any kind of adapter. A plain IPADAPTER_PIPE, which no
+    IPAdapter Pipe Options has passed, has the settings of Regional IPAdapter Mask by default."""
+    if type(adapter_pipe) is tuple:
+        adapter_pipe = IPAdapterPipe(adapter_pipe, IPADAPTER_WEIGHT_TYPES()[0])
+    return adapter_pipe.entry(image, mask, weight, start_at, end_at)
+
+
+class RegionalAdapterNode:
+    @classmethod
+    def INPUT_TYPES(s):
+        return {
+            "required": {
+                "adapter_pipe": (",".join(adapter_pipes.values()),),
+                "weight": ("FLOAT", {"default": 1.0, "min": -1.0, "max": 5.0, "step": 0.05,
+                                     "tooltip": "1.0 fits most kinds. IPAdapter Plus: 0.7, as Regional IPAdapter Mask. InstantID: 0.8, as Apply InstantID. IPAdapter SD3.5: 0.5. "
+                                                "IPAdapter FLUX with the InstantX file: 1.0 with end_at 0.7, a later end_at lays vertical stripes over the picture. "
+                                                "IPAdapter FLUX with an XLabs file: 1.0 gives muddy pictures at cfg 1, use 0.6, or 0.92 with cfg 3.5 and an empty negative prompt."}),
+                "start_at": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 1.0, "step": 0.001}),
+                "end_at": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.001}),
+            },
+            "optional": {
+                "image": ("IMAGE", {"tooltip": "The reference picture. An IPAdapter pipe with embeds does not read it."}),
+                "mask": ("MASK", {"tooltip": "The region. Without it the entry covers the whole picture."}),
+            }
+        }
+
+    RETURN_TYPES = ("REGIONAL_ADAPTER", )
+    FUNCTION = "doit"
+
+    CATEGORY = "InspirePack/Regional"
+
+    @staticmethod
+    def doit(adapter_pipe, weight, start_at, end_at, image=None, mask=None):
+        return (adapter_entry(adapter_pipe, image, mask, weight, start_at, end_at), )
+
+
+class RegionalAdapterColorMaskNode:
+    @classmethod
+    def INPUT_TYPES(s):
+        inputs = RegionalAdapterNode.INPUT_TYPES()
+        required = inputs["required"]
+        return {
+            "required": {
+                "adapter_pipe": required["adapter_pipe"],
+                "color_mask": ("IMAGE",),
+                "mask_color": ("STRING", {"multiline": False, "default": "#FFFFFF"}),
+                "weight": required["weight"],
+                "start_at": required["start_at"],
+                "end_at": required["end_at"],
+            },
+            "optional": {
+                "image": inputs["optional"]["image"],
+            }
+        }
+
+    RETURN_TYPES = ("REGIONAL_ADAPTER", "MASK")
+    FUNCTION = "doit"
+
+    CATEGORY = "InspirePack/Regional"
+
+    @staticmethod
+    def doit(adapter_pipe, color_mask, mask_color, weight, start_at, end_at, image=None):
+        mask = color_to_mask(color_mask, mask_color)
+        return adapter_entry(adapter_pipe, image, mask, weight, start_at, end_at), mask
+
+
+def uncovered_area(masks):
+    # the sampler stretches every mask to the latent, so masks of other sizes are stretched to one size here
+    size = max(mask.shape[-2] for mask in masks), max(mask.shape[-1] for mask in masks)
+    rest = torch.ones(size)
+    for mask in masks:
+        rest = rest - torch.nn.functional.interpolate(mask.reshape(-1, 1, *mask.shape[-2:]), size=size, mode="bilinear").squeeze(1)
+    return torch.clamp(rest, 0.0, 1.0)
+
+
+class ApplyRegionalAdapters:
+    @classmethod
+    def INPUT_TYPES(s):
+        return {"required": {
+                    "model": ("MODEL",),
+                    },
+                "optional": {
+                    "positive": ("CONDITIONING",),
+                    "negative": ("CONDITIONING",),
+                    "regional_adapter1": ("REGIONAL_ADAPTER", ),
+                    },
+                }
+
+    RETURN_TYPES = ("MODEL", "CONDITIONING", "CONDITIONING")
+    RETURN_NAMES = ("MODEL", "positive", "negative")
+    FUNCTION = "doit"
+
+    CATEGORY = "InspirePack/Regional"
+
+    @staticmethod
+    def doit(model, positive=None, negative=None, **kwargs):
+        prompting = [name for name, x in kwargs.items() if x.apply_conditioning is not None or x.region_conditioning is not None]
+        if prompting and (positive is None or negative is None):
+            raise Exception(f"[Inspire Pack] Apply Regional Adapters: {prompting[0]} needs `positive` and `negative` linked, "
+                            "because it changes the prompt.")
+
+        for regional_adapter in kwargs.values():
+            if regional_adapter.apply_model is not None:
+                model = regional_adapter.apply_model(model)
+            if regional_adapter.apply_conditioning is not None:
+                positive, negative = regional_adapter.apply_conditioning(positive, negative)
+
+        copying = [x for x in kwargs.values() if x.region_conditioning is not None]
+        if not copying:
+            return model, positive, negative
+
+        positives, negatives = [], []
+        for regional_adapter in copying:
+            region_positive, region_negative = regional_adapter.region_conditioning(positive, negative)
+            positives += region_positive
+            negatives += region_negative
+
+        # without the plain prompt on the area that no region covers, the whole picture turns grey;
+        # a copy without a mask covers the whole picture
+        masks = [x.mask for x in copying]
+        if all(mask is not None for mask in masks):
+            rest = uncovered_area(masks)
+            if rest.any():
+                positives += nodes.ConditioningSetMask().append(positive, rest, "default", 1.0)[0]
+
+        return model, positives, negatives
 
 
 class RegionalSeedExplorerMask:
@@ -676,6 +923,10 @@ NODE_CLASS_MAPPINGS = {
     "ToIPAdapterPipe //Inspire": ToIPAdapterPipe,
     "FromIPAdapterPipe //Inspire": FromIPAdapterPipe,
     "ApplyRegionalIPAdapters //Inspire": ApplyRegionalIPAdapters,
+    "ApplyRegionalAdapters //Inspire": ApplyRegionalAdapters,
+    "RegionalAdapter //Inspire": RegionalAdapterNode,
+    "RegionalAdapterColorMask //Inspire": RegionalAdapterColorMaskNode,
+    "IPAdapterPipeOptions //Inspire": IPAdapterPipeOptions,
     "RegionalCFG //Inspire": RegionalCFG,
     "ColorMaskToDepthMask //Inspire": ColorMaskToDepthMask,
 }
@@ -694,6 +945,10 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "ToIPAdapterPipe //Inspire": "ToIPAdapterPipe (Inspire)",
     "FromIPAdapterPipe //Inspire": "FromIPAdapterPipe (Inspire)",
     "ApplyRegionalIPAdapters //Inspire": "Apply Regional IPAdapters (Inspire)",
+    "ApplyRegionalAdapters //Inspire": "Apply Regional Adapters (Inspire)",
+    "RegionalAdapter //Inspire": "Regional Adapter (Inspire)",
+    "RegionalAdapterColorMask //Inspire": "Regional Adapter By Color Mask (Inspire)",
+    "IPAdapterPipeOptions //Inspire": "IPAdapter Pipe Options (Inspire)",
     "RegionalCFG //Inspire": "Regional CFG (Inspire)",
     "ColorMaskToDepthMask //Inspire": "Color Mask To Depth Mask (Inspire)",
 }
