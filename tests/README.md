@@ -29,7 +29,7 @@ Importing the pack creates `resources/prompt-builder.yaml` from its example, as 
 | `test_populate.py` | Wildcard Encode and Make Basic Pipe in populate, fixed and reproduce mode, with the wildcard code of the Impact Pack |
 | `test_server_routes.py` | The HTTP routes of `inspire_server.py` through aiohttp's test client: Prompt Builder presets, the cache list, remove, clear and settings |
 | `test_noise.py` | RandomNoise (inspire) on the CPU against ComfyUI's RandomNoise, the batch seed modes, the variation, the internal seed, Seed Explorer, Composite Noise |
-| `test_lora_block_weight.py` | LoRA Loader (Block Weight), Make and Apply LBW and LoRA Block Info on a tiny made-up model, against ComfyUI's LoRA loader; vectors, A and B, R, inverse, presets, block specs |
+| `test_lora_block_weight.py` | LoRA Loader (Block Weight), Make and Apply LBW, Create Hook LoRA Block Weight and LoRA Block Info on a tiny made-up model, against ComfyUI's LoRA loader and Apply LBW, with a hook keyframe and previous hooks; vectors, A and B, R, inverse, presets, block specs |
 | `test_backend_cache.py` | TaggedCache sizes, the cache nodes through ComfyUI's list handling, Is Cached, the shared checkpoint loader reading the cache |
 | `test_list_nodes.py` | Float Range, the Foreach List loop and Drop Items run by ComfyUI's executor, Bind [ImageList, PromptList] |
 | `test_prompt_nodes.py` | Prompt files from a folder of the test's own, Zip and Unzip Prompt, Prompt Extractor, Seed Logger |

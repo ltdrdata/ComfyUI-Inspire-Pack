@@ -2446,6 +2446,20 @@
           "value": 1
         }
       ]
+    },
+    {
+      "id": "114",
+      "type": "CreateHookLBW //Inspire",
+      "widgets": [
+        {
+          "name": "strength_model",
+          "value": 1
+        },
+        {
+          "name": "strength_clip",
+          "value": 1
+        }
+      ]
     }
   ]
 }

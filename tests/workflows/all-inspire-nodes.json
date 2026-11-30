@@ -1,7 +1,7 @@
 {
   "id": "bfd6c846-4715-4f57-9cdf-d78afc1b4274",
   "revision": 0,
-  "last_node_id": 113,
+  "last_node_id": 114,
   "last_link_id": 0,
   "nodes": [
     {
@@ -5493,6 +5493,52 @@
         "start_at": 0,
         "end_at": 1
       }
+    },
+    {
+      "id": 114,
+      "type": "CreateHookLBW //Inspire",
+      "pos": [
+        1236.5495727539062,
+        13990
+      ],
+      "size": [
+        312.2447265625,
+        102
+      ],
+      "flags": {},
+      "order": 113,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "lbw_model",
+          "type": "LBW_MODEL",
+          "link": null
+        },
+        {
+          "name": "prev_hooks",
+          "shape": 7,
+          "type": "HOOKS",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "HOOKS",
+          "type": "HOOKS",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CreateHookLBW //Inspire"
+      },
+      "widgets_values": [
+        1,
+        1
+      ],
+      "widgets_values_named": {
+        "strength_model": 1,
+        "strength_clip": 1
+      }
     }
   ],
   "links": [],
@@ -5502,8 +5548,8 @@
     "ds": {
       "scale": 1,
       "offset": [
-        -128.62976074218932,
-        -13740
+        -942.6719360351562,
+        -13800
       ]
     },
     "frontendVersion": "1.59.15"
