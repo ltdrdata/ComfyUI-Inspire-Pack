@@ -1,245 +1,62 @@
 import { ComfyApp, app } from "../../scripts/app.js";
 
+function add_multiplier(node, name, value) {
+	return node.addWidget("number", name, value, null, { min: 0, max: 10, step: 0.1, round: 0.01, precision: 2 });
+}
+
+function update_conditionings(node) {
+	const multiplier = i => node.widgets.find((w) => w.name == `multiplier${i}`);
+	let values = [];
+	for(let i = node.inputs.length-1; i >= 0; i--) {
+		let input = node.inputs[i];
+		if(!input.name.startsWith('conditioning'))
+			continue;
+
+		if(input.link == undefined)
+			node.removeInput(i);
+		else
+			values.unshift(multiplier(Number(input.name.substring(12)))?.value ?? 1.0);
+	}
+
+	let con_i = 0;
+	for(let input of node.inputs) {
+		if(input.name.startsWith('conditioning'))
+			input.name = `conditioning${++con_i}`;
+	}
+	node.addInput(`conditioning${con_i+1}`, node.outputs[0].type);
+
+	for(let w of node.widgets.filter((w) => w.name.startsWith('multiplier') && w.name != 'multiplier1'))
+		node.removeWidget(w);
+
+	if(values.length > 0)
+		multiplier(1).value = values[0];
+
+	for(let i = 1; i < values.length; i++)
+		add_multiplier(node, `multiplier${i+1}`, values[i]);
+}
+
 export function register_concat_conditionings_with_multiplier_node(nodeType, nodeData, app) {
 	if (nodeData.name === 'ConcatConditioningsWithMultiplier //Inspire') {
-		var input_name = "conditioning";
+		const onConfigure = nodeType.prototype.onConfigure;
+		nodeType.prototype.onConfigure = function (info) {
+			onConfigure?.apply(this, arguments);
 
-		const onConnectionsChange = nodeType.prototype.onConnectionsChange;
-		let this_handler = async function (type, index, connected, link_info) {
-			let last_state = this.state_change_handling;
-			try {
-				this.state_change_handling = true;
-				if(!link_info || link_info.type != 'CONDITIONING')
-					return;
-
-				let self = this;
-
-				function get_input_count(prefix, linked_only) {
-					let cnt = 0;
-					for(let i in self.inputs) {
-						if(linked_only && !self.inputs[i].link)
-							continue;
-
-						if(self.inputs[i].name.startsWith(prefix))
-							cnt+=1;
-					}
-
-					return cnt;
-				}
-
-				function get_widget_count(prefix) {
-					let cnt = 0;
-					for(let i in self.widgets) {
-						if(self.widgets[i].name.startsWith(prefix))
-							cnt+=1;
-					}
-
-					return cnt;
-				}
-
-				function get_unconnected() {
-					let unconnected = [];
-					for(let i in self.inputs) {
-						let input = self.inputs[i];
-						if(input.name.startsWith('conditioning')) {
-							if(input.link == undefined)
-								unconnected.push(i);
-						}
-					}
-
-					return unconnected;
-				}
-
-				let unconnected = get_unconnected();
-
-				function renames() {
-					let con_i = 1;
-
-					let rename_map = {};
-
-					for(let i in self.inputs) {
-						let input = self.inputs[i];
-						if(input.name.startsWith('conditioning')) {
-							let orig_i = Number(input.name.substring(12));
-							if(orig_i != con_i) {
-								rename_map[orig_i] = con_i;
-								input.name = 'conditioning'+con_i;
-							}
-							con_i++;
-						}
-					}
-
-					// update multiplier input
-					for(let i in self.inputs) {
-						let input = self.inputs[i];
-						if(input.name.startsWith('multiplier')) {
-							let orig_i = Number(input.name.substring(10));
-							if(rename_map[orig_i]) {
-								input.name = 'multiplier'+rename_map[orig_i];
-							}
-						}
-					}
-
-					// update multiplier widget
-					for(let i in self.widgets) {
-						let w = self.widgets[i];
-						if(w.name.startsWith('multiplier')) {
-							let orig_i = Number(w.name.substring(10));
-							if(rename_map[orig_i]) {
-								w.name = 'multiplier'+rename_map[orig_i];
-							}
-						}
-					}
-
-					return con_i;
-				}
-
-				function remove_multiplier_link(i, link_id) {
-						let link = app.graph.links[link_id];
-						const node = app.graph.getNodeById(link.origin_id);
-						let x = node.outputs[link.origin_slot].links.findIndex((w) => w == link_id);
-						node.outputs[link.origin_slot].links.splice(x, 1);
-						self.disconnectInput(i);
-						app.graph.links.splice(link_id, 1);
-				}
-
-				async function remove_target_multiplier(target_name) {
-					// remove strength from slot
-					for(let i in self.inputs) {
-						let input = self.inputs[i];
-						if(input.name.startsWith(target_name)) {
-							if(input.link) {
-								remove_multiplier_link(i, input.link);
-							}
-							await self.removeInput(i);
-							break;
-						}
-					}
-
-					const widget_index = self.widgets.findIndex((w) => w.name == target_name);
-					self.widgets.splice(widget_index, 1);
-				}
-
-				async function remove_garbage() {
-					let unconnected = get_unconnected();
-
-					// remove unconnected conditionings
-					while(unconnected.length > 0) {
-						let last_one = unconnected.reverse()[0];
-						self.removeInput(last_one);
-						unconnected = get_unconnected();
-					}
-
-					// remove dangling multipliers
-					let conds = new Set();
-					let muls = new Set();
-					for(let i in self.inputs) {
-						let input = self.inputs[i];
-						if(input.link && input.name.startsWith('conditioning')) {
-							let index = Number(input.name.substring(12));
-							conds.add(index);
-						}
-						else if(input.name.startsWith('multiplier')) {
-							let index = Number(input.name.substring(10));
-							muls.add(index);
-						}
-					}
-					for(let i in self.widgets) {
-						let index = Number(self.widgets[i].name.substring(10));
-						muls.add(index);
-					}
-
-					let dangling_muls = [...muls].filter(x => !conds.has(x));
-					while(dangling_muls.length > 0) {
-						let remove_target = dangling_muls.pop();
-						let target_name = `multiplier${remove_target}`;
-						await remove_target_multiplier(target_name);
-					}
-				}
-
-				async function ensure_multipliers() {
-				    if(self.ensuring_multipliers) {
-				        return;
-				    }
-                    try {
-                        self.ensuring_multipliers = true;
-
-                        let ncon = get_input_count('conditioning', true);
-                        let nmul = get_input_count('multiplier', false) + get_widget_count('multiplier');
-
-                        if(ncon == 0 && nmul == 0)
-                            ncon = 1;
-
-                        for(let i = nmul+1; i<=ncon; i++) {
-                            let config = { min: 0, max: 10, step: 0.1, round: 0.01, precision: 2 };
-
-                            // NOTE: addWidget trigger calling ensure_multipliers
-                            let widget = await self.addWidget("number", `multiplier${i}`, 1.0, function (v) {
-                                if (config.round) {
-                                    self.value = Math.round(v/config.round)*config.round;
-                                } else {
-                                    self.value = v;
-                                }
-                            }, config);
-                        }
-					}
-					finally{
-					    self.ensuring_multipliers = null;
-					}
-				}
-
-                async function recover_multipliers() {
-				    if(self.recover_multipliers) {
-				        return;
-				    }
-                    try {
-                        self.recover_multipliers = true;
-                        for(let i = 1; i<self.widgets_values.length; i++) {
-                            let config = { min: 0, max: 10, step: 0.1, round: 0.01, precision: 2 };
-
-                            // NOTE: addWidget trigger calling recover_multipliers
-                            let widget = await self.addWidget("number", `multiplier${i+1}`, 1.0, function (v) {
-                                if (config.round) {
-                                    self.value = Math.round(v/config.round)*config.round;
-                                } else {
-                                    self.value = v;
-                                }
-                            }, config);
-                        }
-					}
-					finally{
-					    self.recover_multipliers = null;
-					}
-				}
-
-				async function ensure_inputs() {
-					if(get_unconnected() == 0) {
-						let con_i = renames();
-						self.addInput(`conditioning${con_i}`, self.outputs[0].type);
-					}
-				}
-
-                const stackTrace = new Error().stack;
-				if(!stackTrace.includes('loadGraphData') && !stackTrace.includes('pasteFromClipboard')) {
-					await remove_garbage();
-					await ensure_inputs();
-				}
-
-                if(!stackTrace.includes('loadGraphData')) {
-                    await ensure_multipliers();
-                }
-                else {
-                    await recover_multipliers();
-                }
-
-				await this.setSize( this.computeSize() );
+			let saved = info.widgets_values_named ?? Object.fromEntries((info.widgets_values ?? []).map((value, i) => [`multiplier${i+1}`, value]));
+			for(let [name, value] of Object.entries(saved)) {
+				if(!this.widgets.some((w) => w.name == name))
+					add_multiplier(this, name, value);
 			}
-			finally {
-				this.state_change_handling = last_state;
-			}
-		}
+		};
 
-		nodeType.prototype.onConnectionsChange = this_handler;
+		nodeType.prototype.onConnectionsChange = async function (type, index, connected, link_info) {
+			if(!link_info || link_info.type != 'CONDITIONING')
+				return;
+
+			// A load or a paste links the inputs one by one, and a load moves the links to their slots only at its end: wait for it.
+			await null;
+			update_conditionings(this);
+			this.setSize(this.computeSize());
+		};
 	}
 }
 

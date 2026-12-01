@@ -46,26 +46,26 @@ test('latent batch splitter: its outputs are latents', async () => {
 
 const CONCAT = 'ConcatConditioningsWithMultiplier //Inspire';
 
-async function concat(widgetsValues) {
+async function concat() {
     const { app, extension: inspire } = await extension();
     class NodeType {}
     await inspire.beforeRegisterNodeDef(NodeType, { name: CONCAT }, app);
     const node = Object.assign(new NodeType(), makeNode(CONCAT), {
-        inputs: [{ name: 'conditioning1', type: 'CONDITIONING', link: null }],
+        inputs: [{ name: 'conditioning1', type: 'CONDITIONING', link: null }, { name: 'multiplier1', type: 'FLOAT', link: null, widget: { name: 'multiplier1' } }],
         outputs: [{ name: 'CONDITIONING', type: 'CONDITIONING', links: [] }],
-        widgets_values: widgetsValues,
         addInput(name, type) { this.inputs.push({ name, type, link: null }); },
         removeInput(index) { this.inputs.splice(Number(index), 1); },
-        disconnectInput(index) { this.inputs[index].link = null; },
+        removeWidget(widget) { this.widgets.splice(this.widgets.indexOf(widget), 1); },
         computeSize() { return [1, 1]; },
         setSize() {},
     });
     return node;
 }
 
-async function connect(node, index, link) {
-    node.inputs[index].link = link;
-    await node.onConnectionsChange(1, index, link !== null, { type: 'CONDITIONING' });
+function link(node, name, id) {
+    const index = node.inputs.findIndex(input => input.name === name);
+    node.inputs[index].link = id;
+    return node.onConnectionsChange(1, index, id !== null, { type: 'CONDITIONING' });
 }
 
 const shape = node => ({
@@ -75,39 +75,58 @@ const shape = node => ({
 
 test('concat conditionings: each linked conditioning gets a multiplier and a free input follows', async () => {
     const node = await concat();
-    await connect(node, 0, 11);
-    assert.deepEqual(shape(node), { inputs: [['conditioning1', 11], ['conditioning2', null]], multipliers: [['multiplier1', 1]] });
-    await connect(node, 1, 12);
+    await link(node, 'conditioning1', 11);
+    assert.deepEqual(shape(node), { inputs: [['conditioning1', 11], ['multiplier1', null], ['conditioning2', null]], multipliers: [['multiplier1', 1]] });
+    await link(node, 'conditioning2', 12);
     assert.deepEqual(shape(node), {
-        inputs: [['conditioning1', 11], ['conditioning2', 12], ['conditioning3', null]],
+        inputs: [['conditioning1', 11], ['multiplier1', null], ['conditioning2', 12], ['conditioning3', null]],
         multipliers: [['multiplier1', 1], ['multiplier2', 1]],
     });
+    await link(node, 'conditioning3', 13);
+    assert.deepEqual(shape(node).multipliers, [['multiplier1', 1], ['multiplier2', 1], ['multiplier3', 1]]);
 });
 
 test('concat conditionings: a removed link closes the gap and the next conditioning keeps its multiplier', async () => {
     const node = await concat();
-    await connect(node, 0, 11);
-    await connect(node, 1, 12);
+    await link(node, 'conditioning1', 11);
+    await link(node, 'conditioning2', 12);
+    await link(node, 'conditioning3', 13);
     node.widgets[1].value = 0.5;
-    await connect(node, 0, null);
-    assert.deepEqual(shape(node), { inputs: [['conditioning1', 12], ['conditioning2', null]], multipliers: [['multiplier1', 0.5]] });
+    node.widgets[2].value = 2;
+    await link(node, 'conditioning1', null);
+    assert.deepEqual(shape(node).inputs.filter(([name]) => name.startsWith('conditioning')), [['conditioning1', 12], ['conditioning2', 13], ['conditioning3', null]]);
+    assert.ok(node.inputs.some(input => input.widget?.name === 'multiplier1'));
+    assert.deepEqual(shape(node).multipliers, [['multiplier1', 0.5], ['multiplier2', 2]]);
 });
 
 test('concat conditionings: a link of another type changes nothing', async () => {
     const node = await concat();
     node.inputs[0].link = 11;
     await node.onConnectionsChange(1, 0, true, { type: 'MODEL' });
-    assert.deepEqual(shape(node), { inputs: [['conditioning1', 11]], multipliers: [['multiplier1', 1]] });
+    assert.deepEqual(shape(node), { inputs: [['conditioning1', 11], ['multiplier1', null]], multipliers: [['multiplier1', 1]] });
 });
 
-test('concat conditionings: a loaded workflow gets back a multiplier for each saved value', async () => {
-    const node = await concat([1, 0.5, 2]);
-    node.inputs.push({ name: 'conditioning2', type: 'CONDITIONING', link: 12 }, { name: 'conditioning3', type: 'CONDITIONING', link: 13 });
-    async function loadGraphData() {
-        node.inputs[0].link = 11;
-        await node.onConnectionsChange(1, 0, true, { type: 'CONDITIONING' });
-    }
-    await loadGraphData();
-    assert.deepEqual(shape(node).multipliers.map(([name]) => name), ['multiplier1', 'multiplier2', 'multiplier3']);
-    assert.equal(node.inputs.length, 3);
+test('concat conditionings: links that a load or a paste makes in one go all stay, each with its multiplier', async () => {
+    const node = await concat();
+    node.inputs.push(...['conditioning2', 'conditioning3', 'conditioning4'].map(name => ({ name, type: 'CONDITIONING', link: null })));
+    await Promise.all([link(node, 'conditioning1', 11), link(node, 'conditioning2', 12), link(node, 'conditioning3', 13)]);
+    assert.deepEqual(shape(node), {
+        inputs: [['conditioning1', 11], ['multiplier1', null], ['conditioning2', 12], ['conditioning3', 13], ['conditioning4', null]],
+        multipliers: [['multiplier1', 1], ['multiplier2', 1], ['multiplier3', 1]],
+    });
+});
+
+test('concat conditionings: a workflow of an earlier frontend gets back a multiplier for each saved value', async () => {
+    const node = await concat();
+    node.onConfigure({ widgets_values: [1, 0.5, 2] });
+    assert.deepEqual(shape(node).multipliers, [['multiplier1', 1], ['multiplier2', 0.5], ['multiplier3', 2]]);
+});
+
+test('concat conditionings: a saved multiplier comes back under its name, and a linked conditioning without one gets it', async () => {
+    const node = await concat();
+    node.onConfigure({ widgets_values: [1, 0.9], widgets_values_named: { multiplier1: 1, multiplier3: 0.9 } });
+    assert.deepEqual(shape(node).multipliers, [['multiplier1', 1], ['multiplier3', 0.9]]);
+    node.inputs.push(...['conditioning2', 'conditioning3', 'conditioning4'].map(name => ({ name, type: 'CONDITIONING', link: null })));
+    await Promise.all([link(node, 'conditioning1', 11), link(node, 'conditioning2', 12), link(node, 'conditioning3', 13)]);
+    assert.deepEqual(shape(node).multipliers, [['multiplier1', 1], ['multiplier2', 1], ['multiplier3', 0.9]]);
 });
