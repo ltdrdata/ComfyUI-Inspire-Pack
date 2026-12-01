@@ -860,6 +860,80 @@ def test_conditioning_stretch_moves_the_area_from_one_resolution_to_another(pack
     assert out[1][1] == {"pooled_output": "pooled"}
 
 
+class ConditioningMultiplierStandIn:
+    """ConditioningMultiplier_PoP of comfy_PoP: each tensor of the conditioning times the multiplier."""
+    def multiply_conditioning_strength(self, conditioning, multiplier):
+        return ([[tensor * multiplier, dict(extra)] for tensor, extra in conditioning],)
+
+
+@pytest.fixture
+def concat(pack, comfyui, monkeypatch):
+    """Runs Concat Conditionings with Multiplier in ComfyUI's executor on conditionings that hold 1, 2, 3, ... and returns its output.
+    A multiplier given as "linked" comes from a Float node that holds 0.5."""
+    import nodes
+
+    class Prompt:
+        @classmethod
+        def INPUT_TYPES(s):
+            return {"required": {"value": ("FLOAT", {"default": 1.0})}}
+        RETURN_TYPES = ("CONDITIONING",)
+        FUNCTION = "doit"
+
+        def doit(self, value):
+            return ([[torch.full((1, 2, 3), value), {}]],)
+
+    class Float:
+        @classmethod
+        def INPUT_TYPES(s):
+            return {"required": {"value": ("FLOAT", {"default": 1.0})}}
+        RETURN_TYPES = ("FLOAT",)
+        FUNCTION = "doit"
+
+        def doit(self, value):
+            return (value,)
+
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "ConditioningMultiplier_PoP", ConditioningMultiplierStandIn)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "UnitPrompt", Prompt)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "UnitFloat", Float)
+
+    def run(count, **multipliers):
+        prompt = {str(i): {"class_type": "UnitPrompt", "inputs": {"value": float(i)}} for i in range(1, count + 1)}
+        prompt["10"] = {"class_type": "UnitFloat", "inputs": {"value": 0.5}}
+        inputs = {name: ["10", 0] if value == "linked" else value for name, value in multipliers.items()}
+        inputs |= {f"conditioning{i}": [str(i), 0] for i in range(1, count + 1)}
+        prompt["20"] = {"class_type": "ConcatConditioningsWithMultiplier //Inspire", "inputs": inputs}
+        prompt["30"] = {"class_type": "CacheBackendData //Inspire", "inputs": {"key": "unit concat", "tag": "unit", "data": ["20", 0]}}
+        comfyui.execute(prompt, ["30"])
+        ((_, (_, (_, out))),) = pack.backend_support.cache.items()
+        return out
+    return run
+
+
+def rows(*values):
+    return torch.cat([torch.full((1, 2, 3), value) for value in values], 1)
+
+
+def test_concat_conditionings_with_multiplier_serves_conditioning1_and_multiplier1(pack):
+    import json
+    assert json.loads(json.dumps(pack.mappings["ConcatConditioningsWithMultiplier //Inspire"].INPUT_TYPES())) == {
+        "required": {"conditioning1": ["CONDITIONING"]}, "optional": {"multiplier1": ["FLOAT", {"default": 1.0, "min": 0.0, "max": 10.0, "step": 0.01}]}}
+
+
+def test_concat_conditionings_with_multiplier_multiplies_each_conditioning_by_its_multiplier(concat):
+    out = concat(3, multiplier1="linked", multiplier2=1.5, multiplier3=2.0)
+    assert len(out) == 1 and torch.equal(out[0][0], rows(0.5, 3.0, 6.0))
+
+
+def test_concat_conditionings_with_multiplier_takes_1_for_a_multiplier_the_prompt_does_not_hold(concat):
+    out = concat(3, multiplier1=0.5)
+    assert torch.equal(out[0][0], rows(0.5, 2.0, 3.0))
+
+
+def test_concat_conditionings_with_multiplier_multiplies_a_single_conditioning(concat):
+    out = concat(1, multiplier1=0.5)
+    assert torch.equal(out[0][0], rows(0.5))
+
+
 def regional_by_color(pack, pipe, mask_color, weight=1.0, start_at=0.0, end_at=1.0, **optional):
     return pack.regional_nodes.RegionalAdapterColorMaskNode.doit(pipe, color_image(), mask_color, weight, start_at, end_at, **optional)
 

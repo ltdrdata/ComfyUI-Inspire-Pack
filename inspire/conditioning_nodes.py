@@ -1,32 +1,25 @@
 import torch
 import nodes
-import inspect
+import re
 from .libs import utils
 from nodes import MAX_RESOLUTION
 import logging
 
 
+class MultiplierInputs(dict):
+    def __contains__(self, key):
+        return re.fullmatch(r"multiplier[1-9][0-9]*", key) is not None
+
+    def __getitem__(self, key):
+        return super().__getitem__("multiplier1" if key in self else key)
+
+
 class ConcatConditioningsWithMultiplier:
     @classmethod
     def INPUT_TYPES(s):
-        stack = inspect.stack()
-        if stack[1].function == 'get_input_info':
-            # bypass validation
-            class AllContainer:
-                def __contains__(self, item):
-                    return True
-
-                def __getitem__(self, key):
-                    return "FLOAT", {"default": 1.0, "min": 0.0, "max": 10.0, "step": 0.01}
-
-            return {
-                "required": {"conditioning1": ("CONDITIONING",), },
-                "optional": AllContainer()
-            }
-
         return {
             "required": {"conditioning1": ("CONDITIONING",), },
-            "optional": {"multiplier1": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 10.0, "step": 0.01}), },
+            "optional": MultiplierInputs({"multiplier1": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 10.0, "step": 0.01}), }),
         }
 
     RETURN_TYPES = ("CONDITIONING",)
@@ -43,9 +36,8 @@ class ConcatConditioningsWithMultiplier:
             raise Exception("'comfy_PoP' node isn't installed.")
 
         conditioning_to = kwargs['conditioning1']
-        conditioning_to = obj.multiply_conditioning_strength(conditioning=conditioning_to, multiplier=float(kwargs['multiplier1']))[0]
+        conditioning_to = obj.multiply_conditioning_strength(conditioning=conditioning_to, multiplier=float(kwargs.get('multiplier1', 1.0)))[0]
 
-        out = None
         for k, conditioning_from in kwargs.items():
             if k == 'conditioning1' or not k.startswith('conditioning'):
                 continue
@@ -55,7 +47,7 @@ class ConcatConditioningsWithMultiplier:
                 logging.warning(f"[Inspire Pack] ConcatConditioningsWithMultiplier {k} contains more than 1 cond, only the first one will actually be applied to conditioning1.")
 
             mkey = 'multiplier' + k[12:]
-            multiplier = float(kwargs[mkey])
+            multiplier = float(kwargs.get(mkey, 1.0))
             conditioning_from = obj.multiply_conditioning_strength(conditioning=conditioning_from, multiplier=multiplier)[0]
             cond_from = conditioning_from[0][0]
 
@@ -67,10 +59,7 @@ class ConcatConditioningsWithMultiplier:
 
             conditioning_to = out
 
-        if out is None:
-            return (kwargs['conditioning1'],)
-        else:
-            return (out,)
+        return (conditioning_to,)
 
 
 # CREDIT for ConditioningStretch, ConditioningUpscale: Davemane42
