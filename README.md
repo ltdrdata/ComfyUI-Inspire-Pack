@@ -19,6 +19,7 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
   * `LoRA Loader (Block Weight)`: When loading Lora, the block weight vector is applied.
       * In the block vector, you can use numbers, R, A, a, B, and b.
       * R is determined sequentially based on a random seed, while A and B represent the values of the A and B parameters, respectively. a and b are half of the values of A and B, respectively.
+      * The first value is for the weights outside the blocks, the text encoder among them. The next values go to the blocks in this order: the input, middle and output blocks of SD and SDXL, the double and single blocks of FLUX, and the `layers.N` of Z-Image, Lumina 2 and other models built that way. The `ZIMAGE-` presets have 31 values: the first and one for each of the 30 layers of Z-Image.
   * `XY Input: LoRA Block Weight`: This is a node in the [Efficiency Nodes](https://github.com/LucianoCirino/efficiency-nodes-comfyui)' XY Plot that allows you to use Lora block weight.
       * You must ensure that X and Y connections are made, and dependencies should be connected to the XY Plot.
       * Note: To use this feature, update `Efficient Nodes` to a version released after September 3rd.
