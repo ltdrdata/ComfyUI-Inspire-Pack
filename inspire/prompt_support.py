@@ -16,6 +16,7 @@ import hashlib
 
 from server import PromptServer
 from .libs import utils, common
+from . import image_util
 from .backend_support import CheckpointLoaderSimpleShared
 
 import logging
@@ -394,6 +395,58 @@ class ZipPrompt:
 prompt_blacklist = set(['filename_prefix'])
 
 
+def extract_prompt(image_path, positive_id, negative_id):
+    info = Image.open(image_path).info
+
+    positive = ""
+    negative = ""
+    text = ""
+    prompt_dicts = {}
+    node_inputs = {}
+
+    def get_node_inputs(x):
+        if x in node_inputs:
+            return node_inputs[x]
+        else:
+            node_inputs[x] = None
+
+            obj = nodes.NODE_CLASS_MAPPINGS.get(x, None)
+            if obj is not None:
+                input_types = obj.INPUT_TYPES()
+                node_inputs[x] = input_types
+                return input_types
+            else:
+                return None
+
+    if isinstance(info, dict) and 'workflow' in info:
+        prompt = json.loads(info['prompt'])
+        for k, v in prompt.items():
+            input_types = get_node_inputs(v['class_type'])
+            if input_types is not None:
+                inputs = input_types['required'].copy()
+                if 'optional' in input_types:
+                    inputs.update(input_types['optional'])
+
+                for name, value in inputs.items():
+                    if name in prompt_blacklist:
+                        continue
+
+                    if value[0] == 'STRING' and name in v['inputs']:
+                        prompt_dicts[f"{k}.{name.strip()}"] = (v['class_type'], v['inputs'][name])
+
+        for k, v in prompt_dicts.items():
+            text += f"{k} [{v[0]}] ==> {v[1]}\n"
+
+        # a text linked from another node is saved as [node_id, output_index]
+        texts = {k: v[1] for k, v in prompt_dicts.items() if isinstance(v[1], str)}
+        positive = texts.get(positive_id.strip(), "")
+        negative = texts.get(negative_id.strip(), "")
+    else:
+        text = "There is no prompt information within the image."
+
+    return positive, negative, text
+
+
 class PromptExtractor:
     @classmethod
     def INPUT_TYPES(s):
@@ -417,55 +470,57 @@ class PromptExtractor:
     OUTPUT_NODE = True
 
     def doit(self, image, positive_id, negative_id, info, unique_id):
-        image_path = folder_paths.get_annotated_filepath(image)
-        info = Image.open(image_path).info
-
-        positive = ""
-        negative = ""
-        text = ""
-        prompt_dicts = {}
-        node_inputs = {}
-
-        def get_node_inputs(x):
-            if x in node_inputs:
-                return node_inputs[x]
-            else:
-                node_inputs[x] = None
-
-                obj = nodes.NODE_CLASS_MAPPINGS.get(x, None)
-                if obj is not None:
-                    input_types = obj.INPUT_TYPES()
-                    node_inputs[x] = input_types
-                    return input_types
-                else:
-                    return None
-
-        if isinstance(info, dict) and 'workflow' in info:
-            prompt = json.loads(info['prompt'])
-            for k, v in prompt.items():
-                input_types = get_node_inputs(v['class_type'])
-                if input_types is not None:
-                    inputs = input_types['required'].copy()
-                    if 'optional' in input_types:
-                        inputs.update(input_types['optional'])
-
-                    for name, value in inputs.items():
-                        if name in prompt_blacklist:
-                            continue
-
-                        if value[0] == 'STRING' and name in v['inputs']:
-                            prompt_dicts[f"{k}.{name.strip()}"] = (v['class_type'], v['inputs'][name])
-
-            for k, v in prompt_dicts.items():
-                text += f"{k} [{v[0]}] ==> {v[1]}\n"
-
-            positive = prompt_dicts.get(positive_id.strip(), "")
-            negative = prompt_dicts.get(negative_id.strip(), "")
-        else:
-            text = "There is no prompt information within the image."
+        positive, negative, text = extract_prompt(folder_paths.get_annotated_filepath(image), positive_id, negative_id)
 
         PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": unique_id, "widget_name": "info", "type": "text", "data": text})
         return (positive, negative)
+
+
+class PromptExtractorFromDir:
+    @classmethod
+    def INPUT_TYPES(s):
+        return {"required": {
+                    "directory": ("STRING", {"default": ""}),
+                    "image_load_cap": ("INT", {"default": 0, "min": 0, "step": 1}),
+                    "start_index": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "step": 1}),
+                    "load_always": ("BOOLEAN", {"default": False, "label_on": "enabled", "label_off": "disabled"}),
+                    "sort_method": (image_util.sort_methods,),
+                    "positive_id": ("STRING", {}),
+                    "negative_id": ("STRING", {}),
+                    "info": ("STRING", {"multiline": True})
+                    },
+                "hidden": {"unique_id": "UNIQUE_ID"},
+                }
+
+    CATEGORY = "InspirePack/Prompt"
+
+    RETURN_TYPES = ("STRING", "STRING")
+    RETURN_NAMES = ("positive", "negative")
+    OUTPUT_IS_LIST = (True, True)
+    FUNCTION = "doit"
+
+    OUTPUT_NODE = True
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        if kwargs['load_always']:
+            return float("NaN")
+        else:
+            return hash(frozenset(kwargs))
+
+    def doit(self, directory, image_load_cap, start_index, load_always, sort_method, positive_id, negative_id, info, unique_id):
+        positives = []
+        negatives = []
+        text = ""
+
+        for image_path in image_util.image_files(directory, image_load_cap, start_index, sort_method):
+            positive, negative, image_text = extract_prompt(image_path, positive_id, negative_id)
+            positives.append(positive)
+            negatives.append(negative)
+            text += f"{os.path.basename(image_path)}\n{image_text.rstrip()}\n\n"
+
+        PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": unique_id, "widget_name": "info", "type": "text", "data": text})
+        return (positives, negatives)
 
 
 class GlobalSeed:
@@ -1042,6 +1097,7 @@ NODE_CLASS_MAPPINGS = {
     "UnzipPrompt //Inspire": UnzipPrompt,
     "ZipPrompt //Inspire": ZipPrompt,
     "PromptExtractor //Inspire": PromptExtractor,
+    "PromptExtractorFromDir //Inspire": PromptExtractorFromDir,
     "GlobalSeed //Inspire": GlobalSeed,
     "SeedLogger //Inspire": SeedLogger,
     "GlobalSampler //Inspire": GlobalSampler,
@@ -1065,6 +1121,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "UnzipPrompt //Inspire": "Unzip Prompt (Inspire)",
     "ZipPrompt //Inspire": "Zip Prompt (Inspire)",
     "PromptExtractor //Inspire": "Prompt Extractor (Inspire)",
+    "PromptExtractorFromDir //Inspire": "Prompt Extractor From Dir (Inspire)",
     "GlobalSeed //Inspire": "Global Seed (Inspire)",
     "SeedLogger //Inspire": "Seed Logger (Inspire)",
     "GlobalSampler //Inspire": "Global Sampler (Inspire)",

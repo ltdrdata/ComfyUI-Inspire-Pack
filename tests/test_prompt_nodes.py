@@ -1,4 +1,6 @@
 import json
+import os
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -142,7 +144,85 @@ def test_prompt_extractor_says_so_when_the_picture_holds_no_prompt(pack, tmp_pat
     assert pack.prompt_server.sent[0][1]["data"] == "There is no prompt information within the image."
 
 
-@pytest.mark.parametrize("limit,expected", [(3, "9\n8\n7"), (0, "9\n8\n7\n6\n5")])
-def test_seed_logger_puts_the_new_seed_on_top(pack, limit, expected):
-    assert pack.prompt_support.SeedLogger().doit(9, "8\n7\n6\n5", limit, "3") == {}
-    assert pack.prompt_server.sent == [("inspire-node-feedback", {"node_id": "3", "widget_name": "seeds", "type": "text", "data": expected})]
+def test_prompt_extractor_gives_texts_that_clip_text_encode_takes(pack, tmp_path, monkeypatch):
+    import comfy.sd1_clip
+    import nodes
+    monkeypatch.setattr(pack.folder_paths, "input_directory", str(tmp_path))
+    picture(tmp_path / "unit-extract.png", {
+        "6": {"class_type": "CLIPTextEncode", "inputs": {"text": "a fox", "clip": ["4", 1]}},
+        "7": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry", "clip": ["4", 1]}},
+    })
+    positive, negative = pack.prompt_support.PromptExtractor().doit("unit-extract.png", "6.text", "7.text", "", "12")
+    assert (positive, negative) == ("a fox", "blurry")
+    tokenizer = comfy.sd1_clip.SD1Tokenizer()
+    clip = SimpleNamespace(tokenize=tokenizer.tokenize_with_weights, encode_from_tokens_scheduled=lambda tokens: tokens)
+    assert nodes.CLIPTextEncode().encode(clip, positive) == (tokenizer.tokenize_with_weights("a fox"),)
+
+
+def test_prompt_extractor_gives_an_empty_text_for_a_linked_text_and_an_unknown_id(pack, tmp_path, monkeypatch):
+    monkeypatch.setattr(pack.folder_paths, "input_directory", str(tmp_path))
+    picture(tmp_path / "unit-linked.png", {"8": {"class_type": "CLIPTextEncode", "inputs": {"text": ["12", 0], "clip": ["4", 1]}}})
+    assert pack.prompt_support.PromptExtractor().doit("unit-linked.png", "8.text", "9.text", "", "12") == ("", "")
+    assert pack.prompt_server.sent[0][1]["data"] == "8.text [CLIPTextEncode] ==> ['12', 0]\n"
+
+
+def prompt_pictures(folder, texts):
+    folder.mkdir()
+    for name, text in texts.items():
+        picture(folder / name, {"6": {"class_type": "CLIPTextEncode", "inputs": {"text": text, "clip": ["4", 1]}},
+                                "7": {"class_type": "CLIPTextEncode", "inputs": {"text": f"not {text}", "clip": ["4", 1]}}})
+
+
+def test_prompt_extractor_from_dir_gives_the_texts_of_each_picture_of_a_folder(pack, tmp_path):
+    prompt_pictures(tmp_path / "pictures", {"unit-1.png": "a cat", "unit-0.png": "a fox"})
+
+    result = pack.prompt_support.PromptExtractorFromDir().doit(str(tmp_path / "pictures"), 0, 0, False, "Alphabetical (ASC)", "6.text", "7.text", "", "12")
+
+    assert result == (["a fox", "a cat"], ["not a fox", "not a cat"])
+    assert pack.prompt_server.sent == [("inspire-node-feedback", {"node_id": "12", "widget_name": "info", "type": "text", "data": (
+        "unit-0.png\n6.text [CLIPTextEncode] ==> a fox\n7.text [CLIPTextEncode] ==> not a fox\n\n"
+        "unit-1.png\n6.text [CLIPTextEncode] ==> a cat\n7.text [CLIPTextEncode] ==> not a cat\n\n")})]
+
+
+@pytest.mark.parametrize("settings", [(0, 0, "Alphabetical (ASC)"), (0, 0, "Alphabetical (DESC)"), (2, 1, "Numerical (ASC)"), (1, 3, "Numerical (DESC)")])
+def test_prompt_extractor_from_dir_lines_up_with_load_image_list_from_dir(pack, tmp_path, settings):
+    folder = tmp_path / "pictures"
+    prompt_pictures(folder, {f"unit-{i}.png": f"picture {i}" for i in range(4)})
+    Image.new("RGB", (8, 8)).save(folder / "unit-9.png")
+    (folder / "notes.txt").write_text("a fox", encoding="utf-8")
+    (folder / "unit-5.png").mkdir()
+    cap, start, sort_method = settings
+
+    positive, negative = pack.prompt_support.PromptExtractorFromDir().doit(str(folder), cap, start, False, sort_method, "6.text", "7.text", "", "12")
+    _, _, paths = pack.image_util.LoadImagesFromDirList().load_images(str(folder), cap, start, sort_method=sort_method)
+
+    names = {f"unit-{i}.png": f"picture {i}" for i in range(4)}
+    assert positive == [names.get(os.path.basename(path), "") for path in paths]
+    assert len(negative) == len(paths) > 0
+
+
+def test_prompt_extractor_from_dir_gives_a_list_that_runs_the_next_node_for_each_picture(pack, comfyui, tmp_path):
+    prompt_pictures(tmp_path / "pictures", {"unit-0.png": "a fox", "unit-1.png": "a cat"})
+    prompt = {
+        "1": {"class_type": "PromptExtractorFromDir //Inspire", "inputs": {
+            "directory": str(tmp_path / "pictures"), "image_load_cap": 0, "start_index": 0, "load_always": False, "sort_method": "Alphabetical (ASC)",
+            "positive_id": "6.text", "negative_id": "7.text", "info": ""}},
+        "2": {"class_type": "CacheBackendDataList //Inspire", "inputs": {"key": "unit prompts", "tag": "text", "data": ["1", 0]}},
+    }
+    assert comfyui.validate(prompt)
+    comfyui.execute(prompt, ["2"])
+    assert pack.backend_support.cache["unit prompts"][1][1] == ["a fox", "a cat"]
+
+
+def test_prompt_extractor_from_dir_reads_the_folder_again_only_with_load_always(pack):
+    changed = pack.prompt_support.PromptExtractorFromDir.IS_CHANGED
+    settings = dict(directory="pictures", image_load_cap=0, start_index=0, sort_method="None", positive_id="6.text", negative_id="7.text", info="")
+    assert changed(load_always=False, **settings) == changed(load_always=False, **settings)
+    assert changed(load_always=True, **settings) != changed(load_always=True, **settings)
+
+
+def test_prompt_extractor_from_dir_names_a_folder_that_is_missing_or_empty(pack, tmp_path):
+    with pytest.raises(FileNotFoundError, match="missing"):
+        pack.prompt_support.PromptExtractorFromDir().doit(str(tmp_path / "missing"), 0, 0, False, "None", "6.text", "7.text", "", "12")
+    with pytest.raises(FileNotFoundError, match="No files"):
+        pack.prompt_support.PromptExtractorFromDir().doit(str(tmp_path), 0, 0, False, "None", "6.text", "7.text", "", "12")

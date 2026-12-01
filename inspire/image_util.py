@@ -169,6 +169,28 @@ class LoadImagesFromDirBatch:
             return (image1, mask1, len(images), json.dumps(image_paths), )
 
 
+def image_files(directory, image_load_cap=0, start_index=0, sort_method=None):
+    if not os.path.isdir(directory):
+        raise FileNotFoundError(f"Directory '{directory}' cannot be found.")
+    dir_files = os.listdir(directory)
+    if len(dir_files) == 0:
+        raise FileNotFoundError(f"No files in directory '{directory}'.")
+
+    # Filter files by extension
+    valid_extensions = ['.jpg', '.jpeg', '.png', '.webp']
+    if jxl:
+        valid_extensions.append('.jxl')
+    dir_files = [f for f in dir_files if any(f.lower().endswith(ext) for ext in valid_extensions)]
+
+    dir_files = sort_by(dir_files, directory, sort_method)
+    dir_files = [os.path.join(directory, x) for x in dir_files]
+
+    # start at start_index
+    dir_files = [x for x in dir_files[start_index:] if not os.path.isdir(x)]
+
+    return dir_files[:image_load_cap] if image_load_cap > 0 else dir_files
+
+
 class LoadImagesFromDirList:
     @classmethod
     def INPUT_TYPES(s):
@@ -200,38 +222,11 @@ class LoadImagesFromDirList:
             return hash(frozenset(kwargs))
 
     def load_images(self, directory: str, image_load_cap: int = 0, start_index: int = 0, load_always=False, sort_method=None):
-        if not os.path.isdir(directory):
-            raise FileNotFoundError(f"Directory '{directory}' cannot be found.")
-        dir_files = os.listdir(directory)
-        if len(dir_files) == 0:
-            raise FileNotFoundError(f"No files in directory '{directory}'.")
-
-        # Filter files by extension
-        valid_extensions = ['.jpg', '.jpeg', '.png', '.webp']
-        if jxl:
-            valid_extensions.append('.jxl')
-        dir_files = [f for f in dir_files if any(f.lower().endswith(ext) for ext in valid_extensions)]
-
-        dir_files = sort_by(dir_files, directory, sort_method)
-        dir_files = [os.path.join(directory, x) for x in dir_files]
-
-        # start at start_index
-        dir_files = dir_files[start_index:]
-
         images = []
         masks = []
         file_paths = []
 
-        limit_images = False
-        if image_load_cap > 0:
-            limit_images = True
-        image_count = 0
-
-        for image_path in dir_files:
-            if os.path.isdir(image_path):
-                continue
-            if limit_images and image_count >= image_load_cap:
-                break
+        for image_path in image_files(directory, image_load_cap, start_index, sort_method):
             i = Image.open(image_path)
             i = ImageOps.exif_transpose(i)
             image = i.convert("RGB")
@@ -247,7 +242,6 @@ class LoadImagesFromDirList:
             images.append(image)
             masks.append(mask)
             file_paths.append(str(image_path))
-            image_count += 1
 
         return (images, masks, file_paths)
 

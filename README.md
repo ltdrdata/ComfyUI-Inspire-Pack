@@ -93,6 +93,10 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
   * `Zip Prompt (Inspire)`: Create ZIPPED_PROMPT from positive, negative, and name_opt.
     * If name_opt is omitted, it will be considered as an empty name.
   * `Prompt Extractor (Inspire)`: This node reads prompt information from the image's metadata. Since it retrieves all the text, you need to directly specify the prompts to be used for `positive` and `negative` as indicated in the info.
+    * A text linked from another node is shown as `['12', 0]` in the info and gives an empty text. Specify the text of node 12 instead.
+  * `Prompt Extractor From Dir (Inspire)`: `Prompt Extractor (Inspire)` for every image of a folder. `positive` and `negative` are lists with one text for each image, so the nodes after it run once for each image. The info shows the texts of each image under its file name.
+    * `image_load_cap`, `start_index`, `load_always` and `sort_method` work as in `Load Image List From Dir (Inspire)`. With the same values both nodes read the same images in the same order, so the texts line up with the images.
+    * An image without prompt information gives an empty text and keeps its place in the lists.
   * `Global Seed (Inspire)`: This is a node that controls the global seed without a separate connection line. It only controls when the widget's name is 'seed' or 'noise_seed'. Additionally, if 'control_before_generate' is checked, it controls the seed before executing the prompt.
     * Seeds that have been converted into inputs are excluded from the target. If you want to control the seed separately, convert it into an input and control it separately.
   * `Global Sampler (Inspire)`: This node is similar to GlobalSeed and can simultaneously set the sampler_name and scheduler for all nodes in the workflow.
