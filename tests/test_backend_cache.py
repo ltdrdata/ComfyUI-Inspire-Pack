@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 
@@ -115,3 +117,82 @@ def test_the_shared_checkpoint_loader_runs_again_when_its_key_is_cached_again(pa
     nodes.update_cache("unit key", "ckpt", (False, ("M", "C", "V")))
     nodes.update_cache("unit key", "ckpt", (False, ("M", "C", "V")))
     assert changed("unit.safetensors", "unit key") != first
+
+
+OLD_TEXT_ENCODER_TYPES = ["stable_diffusion", "stable_cascade", "sd3", "stable_audio", "mochi", "ltxv", "pixart", "cosmos", "sdxl", "flux", "hunyuan_video"]
+
+
+@pytest.fixture
+def text_encoders(pack, tmp_path, monkeypatch):
+    import comfy.sd
+    import folder_paths
+    import nodes
+    from comfy_extras.nodes_sd3 import TripleCLIPLoader
+    loaded = []
+
+    def load_clip(ckpt_paths, embedding_directory=None, clip_type=comfy.sd.CLIPType.STABLE_DIFFUSION, model_options={}, disable_dynamic=False):
+        loaded.append(([os.path.basename(path) for path in ckpt_paths], clip_type))
+        return f"clip {len(loaded)}"
+
+    monkeypatch.setattr(comfy.sd, "load_clip", load_clip)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "TripleCLIPLoader", TripleCLIPLoader)
+    for name in ("qwen_2.5_vl_7b_fp8_scaled.safetensors", "clip_l.safetensors", "clip_g.safetensors", "t5xxl_fp16.safetensors"):
+        (tmp_path / name).write_bytes(b"")
+    monkeypatch.setitem(folder_paths.folder_names_and_paths, "text_encoders", ([str(tmp_path)], folder_paths.supported_pt_extensions))
+    monkeypatch.setattr(folder_paths, "filename_list_cache", {})
+    return loaded
+
+
+def test_the_shared_text_encoder_loader_offers_every_type_of_the_core_text_encoder_loaders(pack):
+    import nodes
+    types = pack.backend_support.LoadTextEncoderShared.INPUT_TYPES()["required"]["type"][0]
+    single = nodes.CLIPLoader.INPUT_TYPES()["required"]["type"][0]
+    dual = nodes.DualCLIPLoader.INPUT_TYPES()["required"]["type"][0]
+    assert sorted(types) == sorted(set(single) | set(dual))
+    assert types[0] == "stable_diffusion" and set(OLD_TEXT_ENCODER_TYPES) <= set(types)
+
+
+def test_the_shared_text_encoder_loader_loads_qwen_image_from_one_text_encoder(pack, comfyui, text_encoders):
+    import comfy.sd
+    prompt = {"1": {"class_type": "LoadTextEncoderShared //Inspire",
+                    "inputs": {"model_name1": "qwen_2.5_vl_7b_fp8_scaled.safetensors", "model_name2": "None", "model_name3": "None",
+                               "type": "qwen_image", "key_opt": "", "mode": "Auto", "device": "default"}},
+              "2": {"class_type": "CacheBackendData //Inspire", "inputs": {"key": "unit clip", "tag": "clip", "data": ["1", 0]}}}
+    assert comfyui.validate(prompt)
+    comfyui.execute(prompt, ["2"])
+    assert text_encoders == [(["qwen_2.5_vl_7b_fp8_scaled.safetensors"], comfy.sd.CLIPType.QWEN_IMAGE)]
+
+
+@pytest.mark.parametrize("names,type,clip_type", [
+    (["clip_l.safetensors", "None", "None"], "stable_diffusion", "STABLE_DIFFUSION"),
+    (["clip_l.safetensors", "t5xxl_fp16.safetensors", "None"], "flux", "FLUX"),
+    (["clip_l.safetensors", "None", "clip_g.safetensors"], "sdxl", "STABLE_DIFFUSION"),
+    (["clip_l.safetensors", "clip_g.safetensors", "t5xxl_fp16.safetensors"], "sd3", "STABLE_DIFFUSION"),
+], ids=["one", "two", "two-in-model_name3", "three"])
+def test_the_shared_text_encoder_loader_loads_an_old_type_as_before(pack, text_encoders, names, type, clip_type):
+    import comfy.sd
+    clip, _ = pack.backend_support.LoadTextEncoderShared().doit(*names, type, "")
+    assert clip == "clip 1" and text_encoders == [([name for name in names if name != "None"], comfy.sd.CLIPType[clip_type])]
+
+
+@pytest.mark.parametrize("second,third,type,message,listed", [
+    ("None", "None", "flux", "The type `flux` does not take one text encoder. Types for one text encoder: stable_diffusion, ", "qwen_image"),
+    ("t5xxl_fp16.safetensors", "None", "qwen_image", "The type `qwen_image` does not take two text encoders. Types for two text encoders: sdxl, ", "flux"),
+    ("clip_g.safetensors", "t5xxl_fp16.safetensors", "flux", "The type `flux` does not take three text encoders. Types for three text encoders: ", "sd3"),
+], ids=["flux-with-one", "qwen_image-with-two", "flux-with-three"])
+def test_the_shared_text_encoder_loader_refuses_a_type_for_another_number_of_text_encoders(pack, text_encoders, second, third, type, message, listed):
+    with pytest.raises(ValueError) as error:
+        pack.backend_support.LoadTextEncoderShared().doit("clip_l.safetensors", second, third, type, "")
+    assert str(error.value).startswith(f"[LoadTextEncoderShared] {message}") and listed in str(error.value)
+    assert text_encoders == []
+
+
+def test_the_shared_text_encoder_loader_keeps_its_cache_key_and_modes(pack, text_encoders):
+    loader = pack.backend_support.LoadTextEncoderShared()
+    key = "clip_l.safetensors_None_None_stable_diffusion_default"
+    assert loader.doit("clip_l.safetensors", "None", "None", "stable_diffusion", "") == ("clip 1", key)
+    assert loader.doit("clip_l.safetensors", "None", "None", "stable_diffusion", "") == ("clip 1", key)
+    assert loader.doit("clip_l.safetensors", "None", "None", "stable_diffusion", "", "Override Cache") == ("clip 2", key)
+    assert loader.doit("clip_l.safetensors", "None", "None", "stable_diffusion", " shared clip ") == ("clip 3", "shared clip")
+    assert loader.doit("t5xxl_fp16.safetensors", "None", "None", "sd3", "shared clip", "Read Only") == ("clip 3", "shared clip")
+    assert len(text_encoders) == 3

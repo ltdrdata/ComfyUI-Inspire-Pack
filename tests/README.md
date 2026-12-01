@@ -30,7 +30,7 @@ Importing the pack creates `resources/prompt-builder.yaml` from its example, as 
 | `test_server_routes.py` | The HTTP routes of `inspire_server.py` through aiohttp's test client: Prompt Builder presets, the cache list, remove, clear and settings |
 | `test_noise.py` | RandomNoise (inspire) on the CPU against ComfyUI's RandomNoise, the batch seed modes, the variation, the internal seed, Seed Explorer, Composite Noise |
 | `test_lora_block_weight.py` | LoRA Loader (Block Weight), Make and Apply LBW, Create Hook LoRA Block Weight and LoRA Block Info on a tiny made-up model, against ComfyUI's LoRA loader and Apply LBW, with a hook keyframe and previous hooks; vectors, A and B, R, inverse, presets, block specs |
-| `test_backend_cache.py` | TaggedCache sizes, the cache nodes through ComfyUI's list handling, Is Cached, the shared checkpoint loader reading the cache |
+| `test_backend_cache.py` | TaggedCache sizes, the cache nodes through ComfyUI's list handling, Is Cached, the shared checkpoint loader reading the cache, the shared text encoder loader: its types against those of ComfyUI's loaders, the loader and type that one, two or three text encoders reach, the message for a type of another count, its cache key and modes |
 | `test_list_nodes.py` | Float Range, the Foreach List loop and Drop Items run by ComfyUI's executor, Bind [ImageList, PromptList] |
 | `test_prompt_nodes.py` | Prompt files from a folder of the test's own, Zip and Unzip Prompt, Prompt Extractor, Seed Logger |
 | `test_image_nodes.py` | Load Image (Inspire) from its data, the directory loaders, batch sizes, the splitters, Color Map To Masks, RGB Hex To HSV |
