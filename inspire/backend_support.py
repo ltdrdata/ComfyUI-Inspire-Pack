@@ -462,13 +462,21 @@ class LoadDiffusionModelShared(nodes.UNETLoader):
         return None, cache_weak_hash(key)
 
 
+def single_te_types():
+    return nodes.NODE_CLASS_MAPPINGS["CLIPLoader"].INPUT_TYPES()["required"]["type"][0]
+
+
+def dual_te_types():
+    return nodes.NODE_CLASS_MAPPINGS["DualCLIPLoader"].INPUT_TYPES()["required"]["type"][0]
+
+
 class LoadTextEncoderShared:
     @classmethod
     def INPUT_TYPES(s):
         return {"required": { "model_name1": (folder_paths.get_filename_list("text_encoders"), ),
                               "model_name2": (["None"] + folder_paths.get_filename_list("text_encoders"), ),
                               "model_name3": (["None"] + folder_paths.get_filename_list("text_encoders"), ),
-                              "type": (["stable_diffusion", "stable_cascade", "sd3", "stable_audio", "mochi", "ltxv", "pixart", "cosmos", "sdxl", "flux", "hunyuan_video"], ),
+                              "type": (list(dict.fromkeys(single_te_types() + dual_te_types())), ),
                               "key_opt": ("STRING", {"multiline": False, "placeholder": "If empty, use 'model_name' as the key."}),
                               "mode": (['Auto', 'Override Cache', 'Read Only'],),
                               },
@@ -488,7 +496,8 @@ class LoadTextEncoderShared:
          "sd3: t5 / clip-g / clip-l\n"
          "stable_audio: t5\n"
          "mochi: t5\n"
-         "cosmos: old t5 xxl\n\n"
+         "cosmos: old t5 xxl\n"
+         "qwen_image: qwen 2.5 vl 7b\n\n"
          "[Recipes dual]\n"
          "sdxl: clip-l, clip-g\n"
          "sd3: clip-l, clip-g / clip-l, t5 / clip-g, t5\n"
@@ -517,9 +526,8 @@ class LoadTextEncoderShared:
                     logging.error("[LoadTextEncoderShared] The same model has been selected multiple times.")
                     raise ValueError("The same model has been selected multiple times.")
 
-                if type not in ["sd3"]:
-                    logging.error("[LoadTextEncoderShared] Currently, the triple text encoder is only supported in `sd3`.")
-                    raise ValueError("Currently, the triple text encoder is only supported in `sd3`.")
+                if type != "sd3":
+                    raise ValueError(f"[LoadTextEncoderShared] The type `{type}` does not take three text encoders. Types for three text encoders: sd3")
 
                 tcloader = nodes.NODE_CLASS_MAPPINGS["TripleCLIPLoader"]()
                 if hasattr(tcloader, 'execute'):
@@ -536,16 +544,14 @@ class LoadTextEncoderShared:
                     logging.error("[LoadTextEncoderShared] You have selected the same model for both.")
                     raise ValueError("[LoadTextEncoderShared] You have selected the same model for both.")
 
-                if type not in ["sdxl", "sd3", "flux", "hunyuan_video"]:
-                    logging.error("[LoadTextEncoderShared] Currently, the triple text encoder is only supported in `sdxl, sd3, flux, hunyuan_video`.")
-                    raise ValueError("Currently, the triple text encoder is only supported in `sdxl, sd3, flux, hunyuan_video`.")
+                if type not in dual_te_types():
+                    raise ValueError(f"[LoadTextEncoderShared] The type `{type}` does not take two text encoders. Types for two text encoders: {', '.join(dual_te_types())}")
 
                 res = nodes.NODE_CLASS_MAPPINGS["DualCLIPLoader"]().load_clip(model_name1, second_model, type=type, device=device)[0]
 
             else: # single text encoder
-                if type not in ["stable_diffusion", "stable_cascade", "sd3", "stable_audio", "mochi", "ltxv", "pixart", "cosmos"]:
-                    logging.error("[LoadTextEncoderShared] Currently, the single text encoder is only supported in `stable_diffusion, stable_cascade, sd3, stable_audio, mochi, ltxv, pixart, cosmos`.")
-                    raise ValueError("Currently, the single text encoder is only supported in `stable_diffusion, stable_cascade, sd3, stable_audio, mochi, ltxv, pixart, cosmos`.")
+                if type not in single_te_types():
+                    raise ValueError(f"[LoadTextEncoderShared] The type `{type}` does not take one text encoder. Types for one text encoder: {', '.join(single_te_types())}")
 
                 res = nodes.NODE_CLASS_MAPPINGS["CLIPLoader"]().load_clip(model_name1, type=type, device=device)[0]
 
