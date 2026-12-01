@@ -1,7 +1,7 @@
 {
   "id": "bfd6c846-4715-4f57-9cdf-d78afc1b4274",
   "revision": 0,
-  "last_node_id": 114,
+  "last_node_id": 115,
   "last_link_id": 0,
   "nodes": [
     {
@@ -5539,6 +5539,59 @@
         "strength_model": 1,
         "strength_clip": 1
       }
+    },
+    {
+      "id": 115,
+      "type": "PromptExtractorFromDir //Inspire",
+      "pos": [
+        2036.549560546875,
+        14050
+      ],
+      "size": [
+        400,
+        276
+      ],
+      "flags": {},
+      "order": 114,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "positive",
+          "shape": 6,
+          "type": "STRING",
+          "links": null
+        },
+        {
+          "name": "negative",
+          "shape": 6,
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "PromptExtractorFromDir //Inspire"
+      },
+      "widgets_values": [
+        "",
+        0,
+        0,
+        false,
+        "None",
+        "",
+        "",
+        ""
+      ],
+      "widgets_values_named": {
+        "directory": "",
+        "image_load_cap": 0,
+        "start_index": 0,
+        "load_always": false,
+        "sort_method": "None",
+        "positive_id": "",
+        "negative_id": "",
+        "info": ""
+      }
     }
   ],
   "links": [],
@@ -5548,8 +5601,8 @@
     "ds": {
       "scale": 1,
       "offset": [
-        -942.6719360351562,
-        -13800
+        -1786.549560546875,
+        -13860
       ]
     },
     "frontendVersion": "1.59.15"
