@@ -366,3 +366,83 @@ def test_create_hook_lbw_keeps_the_prev_hooks(pack, tiny, lora_file):
     assert_same_weights(hooked(tiny, both), weights(*nodes.ApplyLBW.doit(model, clip, 0.3, 0.7, second_lbw)))
     assert_same_weights(hooked(tiny, first), first_weights)
     assert_same_weights(hooked(tiny, nodes.CreateHookLBW.doit(second_lbw, 0.0, 0.0, prev_hooks=first)[0]), first_weights)
+
+
+ZIMAGE = {"image_model": "lumina2", "patch_size": 2, "in_channels": 16, "dim": 8, "n_layers": 30, "n_heads": 1, "n_kv_heads": 1,
+          "axes_dims": [4, 2, 2], "axes_lens": [8, 8, 8], "cap_feat_dim": 8, "qk_norm": True, "z_image_modulation": True, "multiple_of": 4}
+ZIMAGE_LORA_LAYER = ["attention.to_q", "attention.to_k", "attention.to_v", "attention.to_out.0", "feed_forward.w1"]
+ZIMAGE_LORA_OUTSIDE = ["noise_refiner.0.attention.to_out.0", "context_refiner.1.feed_forward.w1", "x_embedder"]
+ZIMAGE_OUTSIDE = ["noise_refiner.0.attention.out", "context_refiner.1.feed_forward.w1", "x_embedder", TEXT]
+DEFAULT_VECTOR = "1,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1"
+
+
+@pytest.fixture
+def tiny_zimage(pack):
+    import comfy.lora
+    import comfy.model_patcher
+    import comfy.supported_models
+    text = tiny_models([])
+    cpu = torch.device("cpu")
+    unet = comfy.supported_models.ZImage(ZIMAGE).get_model({}, device=cpu)
+    for weight in unet.parameters():
+        weight.data.normal_()
+    key_map, state_dict = comfy.lora.model_lora_keys_unet(unet, {}), unet.state_dict()
+    lora = dict(text.lora)
+    for name in [f"layers.{n}.{w}" for n in range(30) for w in ZIMAGE_LORA_LAYER] + ZIMAGE_LORA_OUTSIDE:
+        to = key_map["diffusion_model." + name]
+        weight, rows = (to[0], to[1][2]) if isinstance(to, tuple) else (to, state_dict[to].shape[0])
+        lora[f"diffusion_model.{name}.lora_B.weight"] = torch.randn(rows, RANK)
+        lora[f"diffusion_model.{name}.lora_A.weight"] = torch.randn(RANK, state_dict[weight].shape[1])
+    return SimpleNamespace(model=comfy.model_patcher.ModelPatcher(unet, cpu, cpu), clip=text.clip, lora=lora)
+
+
+def zimage_shares(got, tiny):
+    base, full = weights(tiny.model, tiny.clip), comfy_lora(tiny)
+
+    def share(key):
+        diff = full[key] - base[key]
+        return round(float(((got[key] - base[key]) * diff).sum() / diff.pow(2).sum()), 3)
+    layers = [{share(f"layers.{n}.{w}") for w in ("attention.qkv", "attention.out", "feed_forward.w1")} for n in range(30)]
+    assert all(len(layer) == 1 for layer in layers), layers
+    return [layer.pop() for layer in layers], {key: share(key) for key in ZIMAGE_OUTSIDE}
+
+
+@pytest.mark.parametrize("inverse", [False, True])
+def test_a_zimage_lora_takes_a_value_for_each_of_its_30_layers_and_the_first_value_for_the_refiners_and_the_rest(pack, tiny_zimage, inverse):
+    layers = [[1, 0.5, 0][n % 3] for n in range(30)]
+    vector = [0.25] + layers
+    if inverse:
+        vector = [1 - x for x in vector]
+    got, populated = lbw(pack, tiny_zimage, ",".join(map(str, vector)), inverse=inverse)
+    assert (populated, zimage_shares(got, tiny_zimage)) == (",".join(map(str, [0.25] + layers)), (layers, dict.fromkeys(ZIMAGE_OUTSIDE, 0.25)))
+
+
+def test_the_default_vector_leaves_out_layers_0_to_6_of_a_zimage_lora(pack, tiny_zimage):
+    got, populated = lbw(pack, tiny_zimage, DEFAULT_VECTOR)
+    assert (populated, zimage_shares(got, tiny_zimage)) == (DEFAULT_VECTOR, ([0] * 7 + [1] * 23, dict.fromkeys(ZIMAGE_OUTSIDE, 1)))
+
+
+@pytest.mark.parametrize("spec,base,layers", [
+    ("%base=0.5,default=0,layer1-10=1,layer21-30=0.25", 0.5, [1] * 10 + [0] * 10 + [0.25] * 10),
+    ("%layer=0.5,layer12=1", 1, [0.5] * 11 + [1] + [0.5] * 18),
+])
+def test_a_block_spec_names_the_layers_of_a_zimage_lora_as_layer(pack, tiny_zimage, spec, base, layers):
+    got, populated = lbw(pack, tiny_zimage, spec)
+    assert (populated, zimage_shares(got, tiny_zimage)) == (",".join(map(str, [base] + layers)), (layers, dict.fromkeys(ZIMAGE_OUTSIDE, base)))
+
+
+@pytest.mark.parametrize("name,on", [("ZIMAGE-ALL", range(30)), ("ZIMAGE-1to10", range(0, 10)), ("ZIMAGE-11to20", range(10, 20)), ("ZIMAGE-21to30", range(20, 30))])
+def test_the_zimage_presets_apply_the_lora_to_their_layers(pack, tiny_zimage, name, on):
+    layers = [1 if n in on else 0 for n in range(30)]
+    got, populated = lbw(pack, tiny_zimage, name)
+    assert (populated, zimage_shares(got, tiny_zimage)) == (",".join(map(str, [1] + layers)), (layers, dict.fromkeys(ZIMAGE_OUTSIDE, 1)))
+
+
+def test_lora_block_info_lists_the_layers_of_a_zimage_lora(pack, tiny_zimage, tmp_path, monkeypatch):
+    lora_name = saved_lora(pack, tiny_zimage.lora, tmp_path, monkeypatch)
+    pack.lora_block_weight.LoraBlockInfo().doit(tiny_zimage.model, tiny_zimage.clip, lora_name, "", "5")
+    ((_, data),) = pack.prompt_server.sent
+    text = data["data"]
+    assert "-------[Layers(DiT)] (30, Subs=150)-------\n LAYER0: 5\n LAYER1: 5\n LAYER2: 5\n" in text and " LAYER10: 5\n" in text and " LAYER29: 5\n" in text
+    assert "[Base blocks] (4, Subs=4)" in text and " TXT_ENC0: 1\n" in text
+    assert " context_refiner.1.feed_forward.w1.weight\n noise_refiner.0.attention.out.weight\n x_embedder.weight\n" in text

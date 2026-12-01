@@ -219,6 +219,7 @@ class LoraLoaderBlockWeight:
             output_blocks_set = set()
             double_blocks_set = set()
             single_blocks_set = set()
+            layer_blocks_set = set()
 
             for key, v in loaded.items():
                 if isinstance(key, tuple):
@@ -248,11 +249,15 @@ class LoraLoaderBlockWeight:
                     k_unet_num = k_unet[len("single_blocks."):len("single_blocks.") + 2]
                     k_unet_int = parse_unet_num(k_unet_num)
                     single_blocks_set.add(k_unet_int)
+                elif k.startswith("diffusion_model.layers."):
+                    k_unet_num = k_unet[len("layers."):len("layers.") + 2]
+                    k_unet_int = parse_unet_num(k_unet_num)
+                    layer_blocks_set.add(k_unet_int)
 
             pat1 = re.compile(r"(default|base)=([0-9.]+)")
-            pat2 = re.compile(r"(in|out|mid|double|single)([0-9]+)-([0-9]+)=([0-9.]+)")
-            pat3 = re.compile(r"(in|out|mid|double|single)([0-9]+)=([0-9.]+)")
-            pat4 = re.compile(r"(in|out|mid|double|single)=([0-9.]+)")
+            pat2 = re.compile(r"(in|out|mid|double|single|layer)([0-9]+)-([0-9]+)=([0-9.]+)")
+            pat3 = re.compile(r"(in|out|mid|double|single|layer)([0-9]+)=([0-9.]+)")
+            pat4 = re.compile(r"(in|out|mid|double|single|layer)=([0-9.]+)")
 
             base_spec = None
             default_spec = 1.0
@@ -276,6 +281,7 @@ class LoraLoaderBlockWeight:
             output_blocks = [default_spec] * len(output_blocks_set)
             double_blocks = [default_spec] * len(double_blocks_set)
             single_blocks = [default_spec] * len(single_blocks_set)
+            layer_blocks = [default_spec] * len(layer_blocks_set)
 
             for item in items:
                 match = pat2.match(item)
@@ -296,6 +302,8 @@ class LoraLoaderBlockWeight:
                             double_blocks[x] = value
                         elif match[1] == 'single' and len(single_blocks) > x:
                             single_blocks[x] = value
+                        elif match[1] == 'layer' and len(layer_blocks) > x:
+                            layer_blocks[x] = value
 
                     continue
 
@@ -317,6 +325,8 @@ class LoraLoaderBlockWeight:
                         double_blocks[x] = value
                     elif match[1] == 'single' and len(single_blocks) > x:
                         single_blocks[x] = value
+                    elif match[1] == 'layer' and len(layer_blocks) > x:
+                        layer_blocks[x] = value
 
                     continue
 
@@ -334,12 +344,14 @@ class LoraLoaderBlockWeight:
                         double_blocks = [value] * len(double_blocks)
                     elif match[1] == 'single':
                         single_blocks = [value] * len(single_blocks)
+                    elif match[1] == 'layer':
+                        layer_blocks = [value] * len(layer_blocks)
 
                     continue
 
             # concat specs
             res = [str(base_spec)]
-            for x in (input_blocks + middle_blocks + output_blocks + double_blocks + single_blocks):
+            for x in (input_blocks + middle_blocks + output_blocks + double_blocks + single_blocks + layer_blocks):
                 res.append(str(x))
 
             return ",".join(res)
@@ -373,6 +385,7 @@ class LoraLoaderBlockWeight:
         output_blocks = []
         double_blocks = []
         single_blocks = []
+        layer_blocks = []
         others = []
         for key, v in loaded.items():
             if isinstance(key, tuple):
@@ -397,6 +410,9 @@ class LoraLoaderBlockWeight:
             elif k_unet.startswith("single_blocks."):
                 k_unet_num = k_unet[len("single_blocks."):len("single_blocks.")+2]
                 single_blocks.append((key, v, parse_unet_num(k_unet_num), k_unet))
+            elif k.startswith("diffusion_model.layers."):
+                k_unet_num = k_unet[len("layers."):len("layers.")+2]
+                layer_blocks.append((key, v, parse_unet_num(k_unet_num), k_unet))
             else:
                 others.append((key, v, k_unet))
 
@@ -405,6 +421,7 @@ class LoraLoaderBlockWeight:
         output_blocks = sorted(output_blocks, key=lambda x: x[2])
         double_blocks = sorted(double_blocks, key=lambda x: x[2])
         single_blocks = sorted(single_blocks, key=lambda x: x[2])
+        layer_blocks = sorted(layer_blocks, key=lambda x: x[2])
 
         # prepare patch
         np.random.seed(seed % (2**31))
@@ -418,7 +435,7 @@ class LoraLoaderBlockWeight:
         block_weights = {}
         muted_weights = []
 
-        for k, v, k_unet_num, k_unet in (input_blocks + middle_blocks + output_blocks + double_blocks + single_blocks):
+        for k, v, k_unet_num, k_unet in (input_blocks + middle_blocks + output_blocks + double_blocks + single_blocks + layer_blocks):
             if last_k_unet_num != k_unet_num and len(vector) > vector_i:
                 ratios = LoraLoaderBlockWeight.convert_vector_value(A, B, vector[vector_i].strip())
                 ratio = ratios.pop(0)
@@ -881,6 +898,10 @@ class LoraBlockInfo:
         single_blocks = []
         single_blocks_map = {}
 
+        layer_block_count = set()
+        layer_blocks = []
+        layer_blocks_map = {}
+
         others = []
         for key, v in loaded.items():
             if isinstance(key, tuple):
@@ -945,6 +966,17 @@ class LoraBlockInfo:
                 else:
                     single_blocks_map[k_unet_int] = [k_unet]
 
+            elif k.startswith("diffusion_model.layers."):
+                k_unet_num = k_unet[len("layers."):len("layers.") + 2]
+                k_unet_int = parse_unet_num(k_unet_num)
+
+                layer_block_count.add(k_unet_int)
+                layer_blocks.append(k_unet)
+                if k_unet_int in layer_blocks_map:
+                    layer_blocks_map[k_unet_int].append(k_unet)
+                else:
+                    layer_blocks_map[k_unet_int] = [k_unet]
+
             elif k_unet.startswith("er.text_model.encoder.layers."):
                 k_unet_num = k_unet[len("er.text_model.encoder.layers."):len("er.text_model.encoder.layers.")+2]
                 k_unet_int = parse_unet_num(k_unet_num)
@@ -1008,6 +1040,12 @@ class LoraBlockInfo:
             single_keys = sorted(single_blocks_map.keys())
             for x in single_keys:
                 text += f" SINGLE{x}: {len(single_blocks_map[x])}\n"
+
+        if len(layer_block_count) > 0:
+            text += f"\n-------[Layers(DiT)] ({len(layer_block_count)}, Subs={len(layer_blocks)})-------\n"
+            layer_keys = sorted(layer_blocks_map.keys())
+            for x in layer_keys:
+                text += f" LAYER{x}: {len(layer_blocks_map[x])}\n"
 
         text += f"\n-------[Base blocks] ({len(text_block_count1) + len(text_block_count2) + len(others)}, Subs={len(text_blocks1) + len(text_blocks2) + len(others)})-------\n"
         text_keys1 = sorted(text_blocks_map1.keys())
