@@ -24,7 +24,7 @@ class MediaPipeFaceMeshDetector:
         self.max_faces = max_faces
         self.override_bbox_by_segm = True
 
-    def detect(self, image, threshold, dilation, crop_factor, drop_size=1, crop_min_size=None, detailer_hook=None):
+    def detect(self, image, threshold, dilation, crop_factor, drop_size=1, detailer_hook=None):
         if 'MediaPipe-FaceMeshPreprocessor' not in nodes.NODE_CLASS_MAPPINGS:
             utils.try_install_custom_node('https://github.com/Fannovel16/comfyui_controlnet_aux',
                                           "To use 'MediaPipeFaceMeshDetector' node, 'ComfyUI's ControlNet Auxiliary Preprocessors.' extension is required.")
@@ -43,7 +43,7 @@ class MediaPipeFaceMeshDetector:
 
         facemesh_image = nodes.ImageScale().upscale(facemesh_image, "bilinear", image.shape[2], image.shape[1], "disabled")[0]
 
-        segs = seg_obj().doit(facemesh_image, crop_factor, not self.is_segm, crop_min_size, drop_size, dilation,
+        segs = seg_obj().doit(facemesh_image, crop_factor, not self.is_segm, None, drop_size, dilation,
                               self.face, self.mouth, self.left_eyebrow, self.left_eye, self.left_pupil,
                               self.right_eyebrow, self.right_eye, self.right_pupil)[0]
 

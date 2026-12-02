@@ -66,6 +66,21 @@ def test_load_prompts_from_dir_reads_the_text_files_in_name_order(pack, prompts)
     assert count == 4
 
 
+def test_load_prompts_from_dir_with_reload_on_changes_only_when_a_file_changes(pack, prompts):
+    node = pack.prompt_support.LoadPromptsFromDir
+    unchanged = node.IS_CHANGED("unit", reload=True)
+    assert node.IS_CHANGED("unit", reload=True) == unchanged
+    (prompts / "unit" / "a.txt").write_text("positive:a rock\nnegative:fog\n", encoding="utf-8")
+    assert node.IS_CHANGED("unit", reload=True) != unchanged
+
+
+def test_load_prompts_from_dir_gives_remaining_count_as_a_number(pack, prompts):
+    node = pack.prompt_support.LoadPromptsFromDir
+    assert node.doit("unit", load_cap=3, start_index=0)[1:] == (4, 1)
+    remaining = node.doit("unit", load_cap=0, start_index=0)[2]
+    assert (remaining, type(remaining)) == (0, int)
+
+
 @pytest.mark.parametrize("index,expected", [(0, FROM_FILE[0]), (2, FROM_FILE[2]), (9, FROM_FILE[2])])
 def test_load_single_prompt_picks_one_by_index_and_the_last_beyond_the_end(pack, prompts, index, expected):
     assert pack.prompt_support.LoadSinglePromptFromFile.doit("unit/b.txt", index) == ([expected],)

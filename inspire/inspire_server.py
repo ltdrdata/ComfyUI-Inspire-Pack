@@ -209,7 +209,7 @@ def workflow_seed_update(json_data, mode):
                     seed = prompt[node_id]['inputs']['seed']
                     widget_idx = widget_idx_map[node_id].get('seed')
 
-                if widget_idx is not None:
+                if widget_idx is not None and isinstance(seed, int):
                     node['widgets_values'][widget_idx] = seed
                     # the subgraph nodes that the frontend promoted this seed to restore it from their own widgets
                     for host_id, host_idx in widget_idx_map[node_id].get('promoted_seed', []):
@@ -217,6 +217,15 @@ def workflow_seed_update(json_data, mode):
                     updated_seed_map[node_id] = seed
 
     server.PromptServer.instance.send_sync("inspire-global-seed", {"value": value, "seed_map": updated_seed_map})
+
+
+def combo_options(class_type, name):
+    node = nodes.NODE_CLASS_MAPPINGS.get(class_type)
+    input_types = node.INPUT_TYPES() if node is not None else {}
+    spec = input_types.get('required', {}).get(name) or input_types.get('optional', {}).get(name) or ([],)
+    if isinstance(spec[0], (list, tuple)):
+        return spec[0]
+    return spec[1].get('options', []) if len(spec) > 1 else []
 
 
 def prompt_sampler_update(json_data):
@@ -259,7 +268,7 @@ def prompt_sampler_update(json_data):
                     node['widgets_values'][sampler_widget_idx] = sampler_name
                     server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": node_id, "widget_name": 'sampler_name', "type": "text", "data": sampler_name})
 
-                if scheduler_widget_idx is not None:
+                if scheduler_widget_idx is not None and scheduler in combo_options(prompt[node_id]['class_type'], 'scheduler'):
                     prompt_inputs['scheduler'] = scheduler
                     node['widgets_values'][scheduler_widget_idx] = scheduler
                     server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": node_id, "widget_name": 'scheduler', "type": "text", "data": scheduler})
@@ -335,7 +344,7 @@ def populate_wildcards(json_data):
                     updated_widget_values[k] = inputs['populated_text']
 
                 if inputs['mode'] == 'reproduce':
-                    server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": k, "widget_name": "mode", "type": "text", "value": 'populate'})
+                    server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": k, "widget_name": "mode", "type": "text", "data": 'populate'})
 
             elif 'class_type' in v and v['class_type'] == 'MakeBasicPipe //Inspire':
                 inputs = v['inputs']
@@ -357,7 +366,7 @@ def populate_wildcards(json_data):
                     mbp_updated_widget_values[k] = inputs['positive_populated_text'], inputs['negative_populated_text']
 
                 if inputs['wildcard_mode'] == 'reproduce':
-                    server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": k, "widget_name": "wildcard_mode", "type": "text", "value": 'populate'})
+                    server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": k, "widget_name": "wildcard_mode", "type": "text", "data": 'populate'})
 
         if 'extra_data' in json_data and 'extra_pnginfo' in json_data['extra_data']:
             extra_pnginfo = json_data['extra_data']['extra_pnginfo']
@@ -367,9 +376,9 @@ def populate_wildcards(json_data):
                         node['widgets_values'][3] = updated_widget_values[key]
                         node['widgets_values'][4] = 'reproduce'
                     if key in mbp_updated_widget_values:
-                        node['widgets_values'][7] = mbp_updated_widget_values[key][0]
-                        node['widgets_values'][8] = mbp_updated_widget_values[key][1]
-                        node['widgets_values'][5] = 'reproduce'
+                        node['widgets_values'][8] = mbp_updated_widget_values[key][0]
+                        node['widgets_values'][9] = mbp_updated_widget_values[key][1]
+                        node['widgets_values'][7] = 'reproduce'
 
 
 def force_reset_useless_params(json_data):

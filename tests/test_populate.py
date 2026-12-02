@@ -1,3 +1,5 @@
+import pytest
+
 from test_prompt_handlers import events, saved, submit
 
 TEXT = "a {red|blue|green|white} fox"
@@ -25,8 +27,14 @@ def page_workflow():
                        "widgets_values": ["none", "comfy", TEXT, "kept {x|y}", "populate", LORA, WILDCARD, 3, "fixed"]}]}
 
 
+def pipe_workflow():
+    return {"nodes": [{"id": 9, "type": "MakeBasicPipe //Inspire",
+                       "widgets_values": ["unit.safetensors", "", TEXT, "blurry {a|b|c|d}", True, LORA, WILDCARD,
+                                          "populate", "kept {x|y}", "kept", "none", "comfy", -2, 3, "fixed"]}]}
+
+
 def feedback(pack):
-    return [(data["node_id"], data["widget_name"], data.get("data", data.get("value"))) for data in events(pack, "inspire-node-feedback")]
+    return [(data["node_id"], data["widget_name"], data["data"]) for data in events(pack, "inspire-node-feedback")]
 
 
 def test_the_seed_decides_the_wildcard_options_that_are_picked(wildcards):
@@ -69,16 +77,37 @@ def test_wildcard_encode_in_reproduce_mode_runs_once_with_its_text_and_turns_the
 
 
 def test_make_basic_pipe_populates_both_texts_with_its_seed(pack, wildcards):
-    data = submit(pack, {"9": pipe("populate", 5)})
+    data = submit(pack, {"9": pipe("populate", 5)}, pipe_workflow())
     inputs = data["prompt"]["9"]["inputs"]
     positive, negative = wildcards.process(text=TEXT, seed=5), wildcards.process(text="blurry {a|b|c|d}", seed=5)
     assert (inputs["positive_populated_text"], inputs["negative_populated_text"]) == (positive, negative)
     assert inputs["wildcard_mode"] == "reproduce"
     assert feedback(pack) == [("9", "positive_populated_text", positive), ("9", "negative_populated_text", negative),
                               ("9", "wildcard_mode", "populate")]
+    widgets = pipe_workflow()["nodes"][0]["widgets_values"]
+    assert saved(data, 9)[7:10] == ["reproduce", positive, negative]
+    assert saved(data, 9)[:7] + saved(data, 9)[10:] == widgets[:7] + widgets[10:]
 
 
 def test_make_basic_pipe_in_fixed_mode_keeps_its_populated_texts(pack, wildcards):
     data = submit(pack, {"9": pipe("fixed")})
     assert data["prompt"]["9"]["inputs"] == pipe("fixed")["inputs"]
     assert feedback(pack) == []
+
+
+def test_the_mode_feedback_carries_its_value_under_the_key_the_page_reads(pack, wildcards):
+    submit(pack, {"9": encode("reproduce"), "10": pipe("reproduce")})
+    assert events(pack, "inspire-node-feedback") == [
+        {"node_id": "9", "widget_name": "mode", "type": "text", "data": "populate"},
+        {"node_id": "10", "widget_name": "wildcard_mode", "type": "text", "data": "populate"}]
+
+
+def test_without_advanced_clip_text_encode_the_wildcard_nodes_ask_to_install_it_and_name_themselves(pack, monkeypatch):
+    import nodes
+    monkeypatch.delitem(nodes.NODE_CLASS_MAPPINGS, "BNK_CLIPTextEncodeAdvanced", raising=False)
+    asked = []
+    monkeypatch.setattr(pack.utils, "try_install_custom_node", lambda url, msg: asked.append((url, msg)))
+    with pytest.raises(Exception, match="Make Basic Pipe"):
+        pack.prompt_support.BNK_EncoderWrapper("none", "comfy").encode("clip", "a fox")
+    assert asked == [("https://github.com/BlenderNeko/ComfyUI_ADV_CLIP_emb",
+                      "To use 'Wildcard Encode (Inspire)' or 'Make Basic Pipe (Inspire)', 'ComfyUI_ADV_CLIP_emb' extension is required.")]

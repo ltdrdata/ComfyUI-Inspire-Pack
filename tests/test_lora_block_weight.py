@@ -210,6 +210,16 @@ def test_the_loader_passes_the_model_on_when_bypassed_or_at_zero_strength(pack, 
     assert loader.doit(tiny.model, tiny.clip, lora_file, 0.0, 0.0, False, 0, 4.0, 1.0, "Preset", ONES) == (tiny.model, tiny.clip, "")
 
 
+def test_make_lbw_when_bypassed_gives_a_model_that_patches_nothing(pack, tiny, lora_file):
+    nodes = pack.lora_block_weight
+    lbw_model, populated = nodes.MakeLBW().doit(tiny.model, tiny.clip, lora_file, False, 0, 4.0, 1.0, "Preset", ONES, bypass=True)
+    assert populated == ""
+    applied, base = weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, lbw_model)), weights(tiny.model, tiny.clip)
+    for key in base:
+        assert torch.equal(applied[key], base[key]), key
+    assert len(nodes.CreateHookLBW.doit(lbw_model, 0.8, 0.5)[0]) == 0
+
+
 def test_lora_block_info_counts_the_weights_of_each_block(pack, tiny, lora_file):
     pack.lora_block_weight.LoraBlockInfo().doit(tiny.model, tiny.clip, lora_file, "", "5")
     ((event, data),) = pack.prompt_server.sent

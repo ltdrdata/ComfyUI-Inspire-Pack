@@ -6,7 +6,7 @@ async function refresh_data(node) {
 }
 
 async function remove_key(node, key) {
-	await api.fetchApi(`/inspire/cache/remove?key=${key}`);
+	await api.fetchApi(`/inspire/cache/remove?key=${encodeURIComponent(key)}`);
 	node.widgets[1].value = '';
 	refresh_data(node);
 }

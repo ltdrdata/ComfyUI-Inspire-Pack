@@ -14,10 +14,23 @@ COLORS = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
     (0.0, 1.0, 0.25, 3, False, [0.0, 0.25, 0.5]),
     (0.5, 0.5, 0.1, 100, True, [0.5]),
     (0.0, 1.0, 0.0, 100, True, [0.0]),
+    (0.0, 1.0, 0.3, 8, True, [0.0, 0.3, 0.6, 0.9, 1.0]),
+    (1.0, 0.0, 0.3, 8, True, [1.0, 0.9, 0.6, 0.3, 0.0]),
 ])
 def test_float_range(pack, run, start, stop, step, limit, ensure_end, expected):
     (values,) = run(pack.list_nodes.FloatRange, start=[start], stop=[stop], step=[step], limit=[limit], ensure_end=[ensure_end])
     assert values == pytest.approx(expected)
+
+
+def test_random_generator_for_list_draws_from_the_seed(pack):
+    node = pack.prompt_support.RandomGeneratorForList()
+
+    def values(seed):
+        pack.prompt_support.list_counter_map.clear()
+        return [node.doit("signal", seed, "1")[1] for _ in range(3)]
+
+    assert values(1234) == values(1234)
+    assert values(4321) != values(1234)
 
 
 def pictures(folder):
@@ -66,6 +79,52 @@ def test_drop_items_ends_the_loop_after_the_current_item(pack, comfyui, tmp_path
     assert colors(pack.backend_support.cache["unit loop"][1][1]) == COLORS[:2]
 
 
+def test_two_loops_on_one_item_list_each_report_their_own_progress(pack, comfyui, tmp_path):
+    import execution
+    pictures(tmp_path)
+    prompt = loop(tmp_path)
+    prompt.update({
+        "13": {"class_type": "ForeachListBegin //Inspire", "inputs": {"item_list": ["2", 0]}},
+        "14": {"class_type": "ImageBatch", "inputs": {"image1": ["13", 3], "image2": ["13", 2]}},
+        "15": {"class_type": "ForeachListEnd //Inspire", "inputs": {"flow_control": ["13", 0], "remained_list": ["13", 1], "intermediate_output": ["14", 0]}},
+        "16": {"class_type": "CacheBackendData //Inspire", "inputs": {"key": "unit second loop", "tag": "image", "data": ["15", 0]}},
+    })
+    executor = execution.PromptExecutor(pack.prompt_server, cache_type=execution.CacheType.CLASSIC,
+                                        cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
+    executor.execute(prompt, "unit", {"client_id": "unit"}, ["6", "16"])
+    assert executor.success, executor.status_messages[-1]
+    assert colors(pack.backend_support.cache["unit second loop"][1][1]) == COLORS
+    assert {data["node"] for event, data in pack.prompt_server.sent if event == "inspire/update_status"} == {"5", "15"}
+
+
+class Pair:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"name": ("*",), "index": ("INT", {"default": 0})}}
+
+    RETURN_TYPES = ("*",)
+    FUNCTION = "make"
+    CATEGORY = "unit"
+
+    def make(self, name, index):
+        return ([str(name), index],)
+
+
+def test_foreach_list_carries_a_value_that_looks_like_a_node_link(pack, comfyui, monkeypatch):
+    import nodes
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "UnitPair", Pair)
+    prompt = {
+        "1": {"class_type": "FloatRange //Inspire", "inputs": {"start": 0.0, "stop": 3.0, "step": 1.0, "limit": 100, "ensure_end": False}},
+        "2": {"class_type": "WorklistToItemList //Inspire", "inputs": {"item": ["1", 0]}},
+        "3": {"class_type": "ForeachListBegin //Inspire", "inputs": {"item_list": ["2", 0]}},
+        "4": {"class_type": "UnitPair", "inputs": {"name": ["3", 2], "index": 7}},
+        "5": {"class_type": "ForeachListEnd //Inspire", "inputs": {"flow_control": ["3", 0], "remained_list": ["3", 1], "intermediate_output": ["4", 0]}},
+        "6": {"class_type": "CacheBackendData //Inspire", "inputs": {"key": "unit pair", "tag": "unit", "data": ["5", 0]}},
+    }
+    comfyui.execute(prompt, ["6"])
+    assert pack.backend_support.cache["unit pair"] == ("unit", (False, ["3.0", 7]))
+
+
 def images(count):
     return [torch.full((1, 4, 4, 3), index / 10) for index in range(count)]
 
@@ -76,6 +135,21 @@ def test_bind_fills_missing_prompts_with_the_default(pack, run):
               default_positive=["a dog"], default_negative=["noisy"])
     assert [image[0, 0, 0, 0].item() for image in out[0]] == pytest.approx([0.0, 0.1, 0.2])
     assert out[1:3] == [["a fox", "a cat", "a dog"], ["blurry", "dark", "noisy"]]
+
+
+def test_bind_gives_a_label_for_each_image_and_the_next_node_can_take_it(pack, run, comfyui):
+    prompts = [("a fox", "blurry", "first"), ("a cat", "dark", "second")]
+    out = run(pack.prompt_support.BindImageListPromptList, images=images(3), zipped_prompts=prompts,
+              default_positive=["a dog"], default_negative=["noisy"])
+    assert out[3] == ["first", "second", "default"]
+
+    comfyui.execute({
+        "1": {"class_type": "EmptyImage", "inputs": {"width": 8, "height": 8, "batch_size": 1, "color": 0}},
+        "2": {"class_type": "ZipPrompt //Inspire", "inputs": {"positive": "a fox", "negative": "blurry", "name_opt": "first"}},
+        "3": {"class_type": "BindImageListPromptList //Inspire",
+              "inputs": {"images": ["1", 0], "zipped_prompts": ["2", 0], "default_positive": "", "default_negative": ""}},
+        "4": {"class_type": "ZipPrompt //Inspire", "inputs": {"positive": ["3", 1], "negative": ["3", 2], "name_opt": ["3", 3]}},
+    }, ["4"])
 
 
 def test_bind_leaves_out_prompts_beyond_the_images(pack, run):

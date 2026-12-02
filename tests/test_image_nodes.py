@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import logging
 
 import pytest
 import torch
@@ -78,6 +79,33 @@ def test_load_image_batch_from_dir_gives_the_transparency_of_each_picture_at_its
     assert not mask[0].any() and bool((mask[1] == 1).all())
 
 
+def test_load_image_batch_from_dir_cuts_each_mask_as_it_cuts_its_picture(pack, tmp_path):
+    Image.new("RGB", (8, 8), RED).save(tmp_path / "unit-1.png")
+    kept_by_the_centre_crop = range(6, 10)
+    transparent = kept_by_the_centre_crop[:2]
+    wide = Image.new("RGBA", (16, 4))
+    for x in range(16):
+        for y in range(4):
+            wide.putpixel((x, y), (x * 16, 0, 0, 0 if x in transparent else 255))
+    wide.save(tmp_path / "unit-2.png")
+    image, mask, count, _ = pack.image_util.LoadImagesFromDirBatch().load_images(str(tmp_path), sort_method="Alphabetical (ASC)")
+    assert count == 2 and image.shape == (2, 8, 8, 3) and mask.shape == (2, 8, 8)
+    reds = [round(value * 255) for value in image[1, 0, :, 0].tolist()]
+    assert min(reds) >= kept_by_the_centre_crop[0] * 16 and max(reds) <= kept_by_the_centre_crop[-1] * 16
+    assert mask[1, 0, :3].tolist() == [1.0, 1.0, 1.0] and not mask[1, 0, 5:].any()
+
+
+def test_load_image_batch_from_dir_says_when_nothing_is_left_to_load(pack, folder):
+    node = pack.image_util.LoadImagesFromDirBatch()
+    with pytest.raises(FileNotFoundError):
+        node.load_images(str(folder), start_index=5)
+    text_only = folder / "unit-text-only"
+    text_only.mkdir()
+    (text_only / "unit-notes.txt").write_text("not a picture")
+    with pytest.raises(FileNotFoundError):
+        node.load_images(str(text_only))
+
+
 def test_load_image_batch_from_dir_gives_a_single_picture_with_its_own_size(pack, folder):
     image, mask, count, paths = pack.image_util.LoadImagesFromDirBatch().load_images(str(folder), 1, sort_method="Alphabetical (ASC)")
     assert count == 1 and image.shape == (1, 4, 16, 3)
@@ -115,9 +143,11 @@ def test_the_directory_loaders_skip_a_folder_named_like_a_picture(pack, folder):
 
 
 def test_the_directory_loaders_say_what_is_missing(pack, tmp_path):
+    missing = tmp_path / "unit-missing"
     for node in (pack.image_util.LoadImagesFromDirBatch(), pack.image_util.LoadImagesFromDirList()):
-        with pytest.raises(FileNotFoundError):
-            node.load_images(str(tmp_path / "unit-missing"))
+        with pytest.raises(FileNotFoundError) as error:
+            node.load_images(str(missing))
+        assert str(error.value) == f"Directory '{missing}' cannot be found."
         with pytest.raises(FileNotFoundError):
             node.load_images(str(tmp_path))
 
@@ -181,6 +211,22 @@ def test_color_map_to_masks_leaves_out_small_areas_and_keeps_to_max_count(pack):
     node = pack.image_util.ColorMapToMasks()
     assert node.doit(color_map(), max_count=5, min_pixels=20)[0].shape == (2, 10, 10)
     assert [int(mask.sum()) for mask in node.doit(color_map(), max_count=1, min_pixels=5)[0]] == [60]
+
+
+def test_color_map_to_masks_warns_only_about_a_batch_of_more_than_one(pack, caplog):
+    node = pack.image_util.ColorMapToMasks()
+    with caplog.at_level(logging.WARNING):
+        node.doit(color_map(), max_count=5, min_pixels=5)
+        assert caplog.messages == []
+        node.doit(torch.cat((color_map(), color_map())), max_count=5, min_pixels=5)
+    assert len(caplog.messages) == 1 and "single image" in caplog.messages[0]
+
+
+@pytest.mark.parametrize("max_count,min_pixels", [(5, 1000), (0, 5)])
+def test_color_map_to_masks_gives_one_empty_mask_when_no_color_fits(pack, max_count, min_pixels):
+    (masks,) = pack.image_util.ColorMapToMasks().doit(color_map(), max_count=max_count, min_pixels=min_pixels)
+    assert masks.shape == (1, 10, 10) and not masks.any()
+    assert pack.image_util.SelectNthMask().doit(masks, 0)[0].shape == (1, 10, 10)
 
 
 def test_select_nth_mask(pack):

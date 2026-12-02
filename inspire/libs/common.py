@@ -85,3 +85,9 @@ class ListWrapper:
 
     def __repr__(self):
         return f"ListWrapper({self._data}, aux={self.aux})"
+
+
+class Passthrough:
+    # a value that is_link would read as a [node_id, output_index] link cannot be set as an input of an expanded graph
+    def __init__(self, value):
+        self.value = value

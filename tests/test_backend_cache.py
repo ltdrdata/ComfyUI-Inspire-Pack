@@ -53,6 +53,7 @@ def test_a_cached_list_comes_back_as_the_same_list(pack, run):
 def test_the_reserved_key_is_not_stored(pack, run):
     nodes = pack.backend_support
     assert run(nodes.CacheBackendData, key=["*"], tag=["tag"], data=["data"]) == [[None]]
+    assert run(nodes.CacheBackendDataList, key=["*"], tag=["tag"], data=["a", "b"]) == [[None]]
     assert list(nodes.cache.items()) == []
 
 
@@ -76,6 +77,15 @@ def test_remove_drops_one_key_and_the_reserved_key_drops_all(pack):
     assert 5 not in nodes.cache
     nodes.RemoveBackendData.doit("*")
     assert list(nodes.cache.items()) == []
+
+
+def test_the_reserved_key_drops_every_key_and_keeps_the_saved_tag_sizes(pack):
+    nodes = pack.backend_support
+    nodes.CacheBackendData.doit("unit model", "ckpt", "M")
+    nodes.ShowCachedInfo.set_cache_settings(nodes.ShowCachedInfo.get_data().replace("ckpt: 5", "ckpt: 1"))
+    nodes.RemoveBackendData.doit("*")
+    assert list(nodes.cache.items()) == []
+    assert "ckpt: 1\n" in nodes.ShowCachedInfo.get_data()
 
 
 def test_is_cached_tells_whether_a_key_is_stored_and_runs_again_when_that_changes(pack):

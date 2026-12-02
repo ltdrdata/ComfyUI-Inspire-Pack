@@ -133,9 +133,9 @@ class CacheBackendDataList:
     def doit(key, tag, data):
         global cache
 
-        if key == '*':
+        if key[0] == '*':
             logging.warning("[Inspire Pack] CacheBackendDataList: '*' is reserved key. Cannot use that key")
-            return (None,)
+            return ([None],)
 
         update_cache(key[0], tag[0], (True, data))
         return (data,)
@@ -245,7 +245,7 @@ class RemoveBackendData:
         global cache
 
         if key == '*':
-            cache = TaggedCache(cache_settings)
+            cache.clear()
         elif key in cache:
             del cache[key]
         else:
@@ -327,6 +327,8 @@ class ShowCachedInfo:
 
         new_tag_settings = {}
         for s in settings:
+            if s.strip() == '':
+                continue
             k, v = s.split(":")
             new_tag_settings[k] = int(v.strip())
         if new_tag_settings == cache._tag_settings:

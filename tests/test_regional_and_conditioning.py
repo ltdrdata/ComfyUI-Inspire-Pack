@@ -43,6 +43,12 @@ def test_color_mask_to_depth_mask_flattens_the_layers_over_the_base_value(pack, 
     torch.testing.assert_close(mask, expected)
 
 
+@pytest.mark.parametrize("spec", ["#FF0000:1.0", "#ff0000:1.0", "  #FF0000:1.0  ", "a note:1\n#ff0000:1.0"])
+def test_color_mask_to_depth_mask_reads_a_layer_in_either_case_or_indented(pack, spec):
+    (mask,) = pack.regional_nodes.ColorMaskToDepthMask().doit(color_image(), spec, 0.2, 0, "max")
+    torch.testing.assert_close(mask, columns((0, 4, 1.0), (4, 16, 0.2)))
+
+
 def test_color_mask_to_depth_mask_override_lets_an_upper_layer_win(pack):
     image = color_image()
     (mask,) = pack.regional_nodes.ColorMaskToDepthMask().doit(image, "#FFFFFF:0.3\n#FFFFFF:0.9", 0.0, 0, "override")
@@ -81,6 +87,20 @@ def test_regional_seed_explorer_by_color_mask_varies_the_region_of_its_color(pac
     assert mask.shape == (1, 64, 64) and bool(mask[0, :, 32:].all()) and not mask[0, :, :32].any()
     torch.testing.assert_close(out[..., 4:], variation(9)[..., 4:])
     assert torch.equal(out[..., :4], start[..., :4])
+
+
+@pytest.mark.parametrize("node", ["RegionalSeedExplorerMask", "RegionalSeedExplorerColorMask"])
+def test_a_regional_seed_explorer_that_cannot_vary_the_noise_names_itself_and_passes_the_noise_on(pack, monkeypatch, caplog, node):
+    def fail(*args, **kwargs):
+        raise RuntimeError("unit")
+    monkeypatch.setattr(pack.prompt_support.SeedExplorer, "apply_variation", fail)
+    start = noise()
+    if node == "RegionalSeedExplorerMask":
+        (out,) = pack.regional_nodes.RegionalSeedExplorerMask.doit(torch.ones(1, 64, 64), start.clone(), "", True, 9, 1.0, "CPU")
+    else:
+        out, _ = pack.regional_nodes.RegionalSeedExplorerColorMask.doit(torch.ones(1, 64, 64, 3), "#FFFFFF", start.clone(), "", True, 9, 1.0, "CPU")
+    assert torch.equal(out, start)
+    assert [record.getMessage() for record in caplog.records] == [f"[Inspire Pack] IGNORED: {node} is failed."]
 
 
 def test_regional_cfg_applies_the_cfg_inside_the_mask_and_the_uncond_outside(pack):
@@ -696,6 +716,14 @@ def test_the_pipe_of_ipadapter_pipe_options_still_gives_the_five_values_of_its_p
     assert pack.regional_nodes.ApplyRegionalIPAdapters.doit(ipadapter_pipe=with_options, regional_ipadapter1=entry) == (("pipe model", "advanced"),)
 
 
+def test_to_ipadapterpipe_gives_a_pipe_for_a_faceid_adapter_whose_clip_vision_is_not_linked(pack, run, ipadapter_nodes):
+    [[pipe]] = run(pack.regional_nodes.ToIPAdapterPipe, ipadapter=["IPADAPTER"], model=[unit_model("faceid")], insightface=["INSIGHTFACE"])
+    assert pack.regional_nodes.FromIPAdapterPipe().doit(pipe) == ("IPADAPTER", unit_model("faceid"), None, "INSIGHTFACE")
+    (entry,) = pack.regional_nodes.RegionalIPAdapterMask.doit(columns((0, 8, 1.0)), torch.ones(1, 8, 8, 3), 0.7, 0.5, "linear", 0.0, 1.0, False)
+    pack.regional_nodes.ApplyRegionalIPAdapters.doit(ipadapter_pipe=pipe, regional_ipadapter1=entry)
+    assert ipadapter_nodes[0][2]["clip_vision"] is None
+
+
 @pytest.mark.parametrize("color,value", [("#FF0000", 0xFF0000), ("white", 0xFFFFFF), ("65280", 0x00FF00)])
 def test_the_mask_of_the_color_mask_nodes_is_the_mask_of_core_convert_image_color_to_mask(pack, ipadapter_nodes, color, value):
     from comfy_extras.nodes_mask import ImageColorToMask
@@ -858,6 +886,16 @@ def test_conditioning_stretch_moves_the_area_from_one_resolution_to_another(pack
     assert out[0][1]["area"] == (16, 32, 0, 16)
     assert given[0][1]["area"] == (8, 16, 0, 8)
     assert out[1][1] == {"pooled_output": "pooled"}
+
+
+def test_conditioning_upscale_and_stretch_leave_an_area_given_in_percentages_alone(pack):
+    import nodes
+    (given,) = nodes.ConditioningSetAreaPercentage().append([[torch.ones(1, 2, 3), {}]], 0.5, 0.25, 0.1, 0.2, 1.0)
+    assert given[0][1]["area"] == ("percentage", 0.25, 0.5, 0.2, 0.1)
+    (upscaled,) = pack.conditioning_nodes.ConditioningUpscale.upscale(given, 2)
+    (stretched,) = pack.conditioning_nodes.ConditioningStretch.upscale(given, 512, 512, 1024, 768)
+    assert upscaled[0][1]["area"] == given[0][1]["area"]
+    assert stretched[0][1]["area"] == given[0][1]["area"]
 
 
 class ConditioningMultiplierStandIn:

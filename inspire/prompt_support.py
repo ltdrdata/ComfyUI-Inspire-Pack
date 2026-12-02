@@ -109,7 +109,7 @@ class LoadPromptsFromDir:
 
             for file_name in prompt_files:
                 md5.update(file_name.encode('utf-8'))
-                with open(folder_paths.get_full_path('inspire_prompts', file_name), 'rb') as f:
+                with open(file_name, 'rb') as f:
                     while True:
                         chunk = f.read(4096)
                         if not chunk:
@@ -157,7 +157,7 @@ class LoadPromptsFromDir:
         # slicing [start_index ~ start_index + load_cap]
         total_prompts = len(prompts)
         prompts = prompts[start_index:]
-        remaining_count = False
+        remaining_count = 0
         if load_cap > 0:
             remaining_count = max(0, len(prompts) - load_cap)
             prompts = prompts[:load_cap]
@@ -616,7 +616,7 @@ class BindImageListPromptList:
     RETURN_TYPES = ("IMAGE", "STRING", "STRING", "STRING")
     RETURN_NAMES = ("image", "positive", "negative", "prompt_label")
 
-    OUTPUT_IS_LIST = (True, True, True,)
+    OUTPUT_IS_LIST = (True, True, True, True)
 
     FUNCTION = "doit"
 
@@ -654,8 +654,8 @@ class BNK_EncoderWrapper:
     def encode(self, clip, text):
         if 'BNK_CLIPTextEncodeAdvanced' not in nodes.NODE_CLASS_MAPPINGS:
             utils.try_install_custom_node('https://github.com/BlenderNeko/ComfyUI_ADV_CLIP_emb',
-                                          "To use 'WildcardEncodeInspire' node, 'ComfyUI_ADV_CLIP_emb' extension is required.")
-            raise Exception("[ERROR] To use WildcardEncodeInspire, you need to install 'Advanced CLIP Text Encode'")
+                                          "To use 'Wildcard Encode (Inspire)' or 'Make Basic Pipe (Inspire)', 'ComfyUI_ADV_CLIP_emb' extension is required.")
+            raise Exception("[ERROR] To use 'Wildcard Encode (Inspire)' or 'Make Basic Pipe (Inspire)', you need to install 'Advanced CLIP Text Encode'")
         return nodes.NODE_CLASS_MAPPINGS['BNK_CLIPTextEncodeAdvanced']().encode(clip, text, self.token_normalization, self.weight_interpretation)
 
 
@@ -921,13 +921,13 @@ class CompositeNoise:
             x1 = 0
         elif mode == 'right-top':
             y1 = 0
-            x1 = new_tensor.size(2) - source.size(2)
+            x1 = new_tensor.size(3) - source.size(3)
         elif mode == 'left-bottom':
-            y1 = new_tensor.size(3) - source.size(3)
+            y1 = new_tensor.size(2) - source.size(2)
             x1 = 0
         elif mode == 'right-bottom':
-            y1 = new_tensor.size(3) - source.size(3)
-            x1 = new_tensor.size(2) - source.size(2)
+            y1 = new_tensor.size(2) - source.size(2)
+            x1 = new_tensor.size(3) - source.size(3)
         else:  # mode == 'xy':
             x1 = max(0, x)
             y1 = max(0, y)
@@ -1042,7 +1042,7 @@ class RandomGeneratorForList:
 
         rn = random.Random()
         rn.seed(seed + count)
-        new_seed = random.randint(0, 1125899906842624)
+        new_seed = rn.randint(0, 1125899906842624)
 
         return (signal, new_seed)
 

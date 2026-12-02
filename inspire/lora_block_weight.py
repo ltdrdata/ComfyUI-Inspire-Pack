@@ -90,6 +90,9 @@ class MakeLBW:
         self.loaded_lora = None
 
     def doit(self, model, clip, lora_name, inverse, seed, A, B, preset, block_vector, bypass=False, category_filter=None):
+        if bypass:
+            return {'blocks': {}, 'muted': []}, ""
+
         lora_path = folder_paths.get_full_path("loras", lora_name)
         lora = None
         if self.loaded_lora is not None:
