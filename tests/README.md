@@ -30,7 +30,7 @@ Importing the pack creates `resources/prompt-builder.yaml` from its example, as 
 | `test_server_routes.py` | The HTTP routes of `inspire_server.py` through aiohttp's test client: Prompt Builder presets, the cache list, remove, clear and settings |
 | `test_noise.py` | RandomNoise (inspire) on the CPU against ComfyUI's RandomNoise, the batch seed modes, the variation, the internal seed, Seed Explorer, Composite Noise |
 | `test_lora_block_weight.py` | LoRA Loader (Block Weight), Make and Apply LBW, Create Hook LoRA Block Weight and LoRA Block Info on a tiny made-up model, against ComfyUI's LoRA loader and Apply LBW, with a hook keyframe and previous hooks; vectors, A and B, R, inverse, presets, block specs |
-| `test_backend_cache.py` | TaggedCache sizes, the cache nodes through ComfyUI's list handling, Is Cached, the shared checkpoint loader reading the cache, the shared text encoder loader: its types against those of ComfyUI's loaders, the loader and type that one, two or three text encoders reach, the message for a type of another count, its cache key and modes |
+| `test_backend_cache.py` | TaggedCache sizes, the cache nodes through ComfyUI's list handling, Is Cached, Cache Bridge in ComfyUI's executor with its default cache: a flip of `trigger`, either way, or a removed key takes the input again, the same prompt queued again runs nothing, data stored under the key by Cache Backend Data, a muted node before, a list cached whole, Retrieve Backend Data after a store, the shared checkpoint loader reading the cache, the shared text encoder loader: its types against those of ComfyUI's loaders, the loader and type that one, two or three text encoders reach, the message for a type of another count, its cache key and modes |
 | `test_list_nodes.py` | Float Range, the Foreach List loop and Drop Items run by ComfyUI's executor, Bind [ImageList, PromptList] |
 | `test_prompt_nodes.py` | Prompt files from a folder of the test's own, Zip and Unzip Prompt, Prompt Extractor, Prompt Extractor From Dir next to Load Image List From Dir, Seed Logger |
 | `test_image_nodes.py` | Load Image (Inspire) from its data, the directory loaders, batch sizes, the splitters, Color Map To Masks, RGB Hex To HSV |
@@ -64,7 +64,7 @@ in use. `python -m pytest` leaves them out unless they are named:
 
 ```bash
 cd tests
-INSPIRE_E2E_BASE_URL=http://127.0.0.1:18188 INSPIRE_E2E_ARTIFACTS=/tmp/inspire-e2e python -m pytest test_e2e_widget_catalog.py test_e2e_ui.py
+INSPIRE_E2E_BASE_URL=http://127.0.0.1:18188 INSPIRE_E2E_ARTIFACTS=/tmp/inspire-e2e python -m pytest test_e2e_widget_catalog.py test_e2e_ui.py test_e2e_cache_bridge.py
 ```
 
 `test_e2e_widget_catalog.py` loads `workflows/all-inspire-nodes.json` and compares the widget names, order and values of
@@ -72,4 +72,5 @@ every node with `workflows/all-inspire-nodes.widgets.json`, in positional and in
 fixed reference: do not regenerate them from a running server. The server needs the Impact Pack, IPAdapter Plus and
 `workflows/all-inspire-nodes.input.png` as the first picture of its input directory:
 [`docs/E2E_TEST_STRATEGY.md`](../docs/E2E_TEST_STRATEGY.md) has the setup and the way to add a node. `test_e2e_ui.py` checks the driver in `e2e_ui.py`
-against intercepted requests. Screenshots and traces go to `INSPIRE_E2E_ARTIFACTS`.
+against intercepted requests. `test_e2e_cache_bridge.py` runs Cache Bridge (Inspire) between Empty Image and Preview Image
+on the CPU. Screenshots and traces go to `INSPIRE_E2E_ARTIFACTS`.

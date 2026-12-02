@@ -12,6 +12,7 @@ The tests that need no browser and no server are described in `tests/README.md`.
 | --- | --- | --- |
 | `tests/test_e2e_widget_catalog.py` | Load the UI-created catalog and pan to each node at 100% zoom | Every registered node exactly once; live widget names, order, and values match the fixed baseline under positional and named restoration |
 | `tests/test_e2e_widget_catalog.py`, the recorder cases | Run the recorder against a page whose frontend code renames, reorders or changes a widget of `Float Range (Inspire)`, and against a session that fails late | The recorder refuses the changed page and leaves both fixtures as they were; it publishes only after a session that ended without a page error |
+| `tests/test_e2e_cache_bridge.py` | Add Empty Image, Cache Bridge (Inspire) and Preview Image, click Run, then change the width, click the `trigger` toggle, change the width again and click the toggle back, and mute Empty Image, clicking Run after each | After the width changes the preview keeps the first picture and Empty Image does not run; after each flip of `trigger`, either way, it runs and the preview shows the new width; with Empty Image muted the run succeeds and shows the cached picture. The test removes its key at the end |
 | `tests/test_e2e_ui.py` | A page with intercepted requests | The driver `tests/e2e_ui.py` keeps the trace and the original failure, and fails a run whose page raised a JavaScript error |
 
 `tests/e2e_ui.py` is the driver. `ComfyUI.add_node` types the node ID without its ending ` //Inspire` into node

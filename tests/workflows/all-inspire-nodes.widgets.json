@@ -2498,6 +2498,24 @@
           "value": ""
         }
       ]
+    },
+    {
+      "id": "116",
+      "type": "CacheBridge //Inspire",
+      "widgets": [
+        {
+          "name": "key",
+          "value": ""
+        },
+        {
+          "name": "tag",
+          "value": ""
+        },
+        {
+          "name": "trigger",
+          "value": false
+        }
+      ]
     }
   ]
 }

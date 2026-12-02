@@ -1,7 +1,7 @@
 {
   "id": "bfd6c846-4715-4f57-9cdf-d78afc1b4274",
   "revision": 0,
-  "last_node_id": 115,
+  "last_node_id": 116,
   "last_link_id": 0,
   "nodes": [
     {
@@ -5592,6 +5592,50 @@
         "negative_id": "",
         "info": ""
       }
+    },
+    {
+      "id": 116,
+      "type": "CacheBridge //Inspire",
+      "pos": [
+        2901.5495605468786,
+        14110.000000000002
+      ],
+      "size": [
+        270,
+        106
+      ],
+      "flags": {},
+      "order": 115,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "data",
+          "shape": 7,
+          "type": "*",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "data",
+          "shape": 6,
+          "type": "*",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CacheBridge //Inspire"
+      },
+      "widgets_values": [
+        "",
+        "",
+        false
+      ],
+      "widgets_values_named": {
+        "key": "",
+        "tag": "",
+        "trigger": false
+      }
     }
   ],
   "links": [],
@@ -5601,8 +5645,8 @@
     "ds": {
       "scale": 1,
       "offset": [
-        -1786.549560546875,
-        -13860
+        -2586.5495605468786,
+        -13920.000000000002
       ]
     },
     "frontendVersion": "1.59.15"

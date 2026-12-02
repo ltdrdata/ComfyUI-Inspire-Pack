@@ -20,6 +20,7 @@ except Exception as e:
     cache_settings = {}
 cache = TaggedCache(cache_settings)
 cache_count = {}
+cache_bridge_triggers = {}
 
 
 def update_cache(k, tag, v):
@@ -38,6 +39,11 @@ def cache_weak_hash(k):
         cnt = 0
 
     return k, cnt
+
+
+def cache_weak_hash_after_update(k):
+    cnt = cache_count.get(k)
+    return k, 0 if cnt is None else cnt + 1
 
 
 class CacheBackendData:
@@ -690,47 +696,71 @@ class IsCached:
         return (key in cache,)
 
 
-# WIP: not properly working, yet
 class CacheBridge:
     @classmethod
     def INPUT_TYPES(s):
         return {
             "required": {
-                "value": (any_typ,),
-                "mode": ("BOOLEAN", {"default": True, "label_off": "cached", "label_on": "passthrough"}),
+                "key": ("STRING", {"multiline": False, "placeholder": "Input data key (e.g. 'model a', 'chunli lora', 'girl latent 3', ...)"}),
+                "tag": ("STRING", {"multiline": False, "placeholder": "Tag: short description"}),
+                "trigger": ("BOOLEAN", {"default": False,
+                                        "tooltip": "Flipping this switch, in either direction, is the trigger. Either position holds; only the change counts.\n"
+                                                   "On the run after a flip, this node takes its input: the nodes before it run, the data cached under `key` is replaced, "
+                                                   "and the new data is output in that same run.\n"
+                                                   "While it is not flipped, the cached data is output and the nodes before this node do not run.\n"
+                                                   "The data taken is what the nodes before make on that run, not something that arrived earlier. "
+                                                   "If their widgets are as on their last run, ComfyUI gives the same result again without running them. "
+                                                   "If a seed there changes after every queue, the triggered run makes a new result, not the one of the run before."}),
             },
-            "hidden": {
-                "unique_id": "UNIQUE_ID"
-            }
+            "optional": {
+                "data": (any_typ, {"lazy": True}),
+            },
+            "hidden": {"unique_id": "UNIQUE_ID", "dynprompt": "DYNPROMPT"},
         }
 
-    RETURN_TYPES = (any_typ, )
-    RETURN_NAMES = ("value",)
+    INPUT_IS_LIST = True
+
+    RETURN_TYPES = (any_typ,)
+    RETURN_NAMES = ("data",)
+    OUTPUT_IS_LIST = (True,)
 
     FUNCTION = "doit"
 
     CATEGORY = "InspirePack/Backend"
 
+    DESCRIPTION = ("Caches the data it takes under `key`. Later runs output the cached data and the nodes before this node do not run, "
+                   "so they can be muted. After a flip of `trigger`, in either direction, the next run takes what the nodes before make on that run, "
+                   "replaces the cached data with it and outputs it.\n"
+                   "The cache is the backend cache of the Inspire Pack: it stays in server memory until the server restarts or the key is removed.")
+
     @staticmethod
-    def IS_CHANGED(value, mode, unique_id):
-        if not mode and unique_id in common.changed_cache:
-            return common.not_changed_value(unique_id)
-        else:
-            return common.changed_value(unique_id)
+    def flipped(key, trigger):
+        return key not in cache or cache_bridge_triggers.get(key) != trigger
 
-    def doit(self, value, mode, unique_id):
-        if not mode:
-            # cache mode
-            if unique_id not in common.changed_cache:
-                common.changed_cache[unique_id] = value
-                common.changed_count_cache[unique_id] = 0
+    @staticmethod
+    def takes_input(key, trigger, unique_id, dynprompt):
+        # ComfyUI raises for a lazy input that is not in the prompt: `data` unlinked, or its node muted.
+        return "data" in dynprompt.get_node(unique_id)["inputs"] and CacheBridge.flipped(key, trigger)
 
-            return (common.changed_cache[unique_id],)
-        else:
-            common.changed_cache[unique_id] = value
-            common.changed_count_cache[unique_id] = 0
+    @staticmethod
+    def IS_CHANGED(key, tag, trigger, unique_id, dynprompt, data=None):
+        key = key[0]
+        return cache_weak_hash_after_update(key) if CacheBridge.flipped(key, trigger[0]) else cache_weak_hash(key)
 
-            return (common.changed_cache[unique_id],)
+    @staticmethod
+    def check_lazy_status(key, tag, trigger, unique_id, dynprompt, data=None):
+        return ["data"] if CacheBridge.takes_input(key[0], trigger[0], unique_id[0], dynprompt[0]) else []
+
+    @staticmethod
+    def doit(key, tag, trigger, unique_id, dynprompt, data=None):
+        key = key[0]
+        if CacheBridge.takes_input(key, trigger[0], unique_id[0], dynprompt[0]):
+            update_cache(key, tag[0], (True, data))
+            cache_bridge_triggers[key] = trigger[0]
+        elif key not in cache:
+            raise ValueError(f"[CacheBridge] Nothing is cached under '{key}'. Connect `data` to a node that is not muted and run again.")
+
+        return RetrieveBackendData.doit(key)
 
 
 NODE_CLASS_MAPPINGS = {
@@ -748,7 +778,7 @@ NODE_CLASS_MAPPINGS = {
     "LoadTextEncoderShared //Inspire": LoadTextEncoderShared,
     "StableCascade_CheckpointLoader //Inspire": StableCascade_CheckpointLoader,
     "IsCached //Inspire": IsCached,
-    # "CacheBridge //Inspire": CacheBridge,
+    "CacheBridge //Inspire": CacheBridge,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
@@ -766,5 +796,5 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LoadTextEncoderShared //Inspire": "Shared Text Encoder Loader (Inspire)",
     "StableCascade_CheckpointLoader //Inspire": "Stable Cascade Checkpoint Loader (Inspire)",
     "IsCached //Inspire": "Is Cached (Inspire)",
-    # "CacheBridge //Inspire": "Cache Bridge (Inspire)"
+    "CacheBridge //Inspire": "Cache Bridge (Inspire)",
 }
