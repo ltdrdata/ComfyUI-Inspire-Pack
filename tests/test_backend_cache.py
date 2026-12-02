@@ -1,4 +1,6 @@
 import os
+from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -196,3 +198,152 @@ def test_the_shared_text_encoder_loader_keeps_its_cache_key_and_modes(pack, text
     assert loader.doit("clip_l.safetensors", "None", "None", "stable_diffusion", " shared clip ") == ("clip 3", "shared clip")
     assert loader.doit("t5xxl_fp16.safetensors", "None", "None", "sd3", "shared clip", "Read Only") == ("clip 3", "shared clip")
     assert len(text_encoders) == 3
+
+
+class Source:
+    made = []
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"text": ("STRING", {}), "count": ("INT", {"default": 1})}}
+
+    RETURN_TYPES = ("*",)
+    OUTPUT_IS_LIST = (True,)
+    FUNCTION = "make"
+    CATEGORY = "unit"
+
+    def make(self, text, count):
+        values = [{"text": text} for _ in range(count)]
+        Source.made.append(values)
+        return (values,)
+
+
+class Taker:
+    taken = []
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"data": ("*",)}}
+
+    INPUT_IS_LIST = True
+    RETURN_TYPES = ()
+    OUTPUT_NODE = True
+    FUNCTION = "take"
+    CATEGORY = "unit"
+
+    def take(self, data):
+        Taker.taken.append(data)
+        return ()
+
+
+A, B = [{"text": "A"}], [{"text": "B"}]
+ALL = {"before", "bridge", "after"}
+
+
+@pytest.fixture
+def bridge(pack, comfyui, monkeypatch):
+    import execution
+    import nodes
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "UnitSource", Source)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "UnitTaker", Taker)
+    monkeypatch.setattr(Source, "made", [])
+    monkeypatch.setattr(Taker, "taken", [])
+    executor = execution.PromptExecutor(pack.prompt_server, cache_type=execution.CacheType.RAM_PRESSURE,
+                                        cache_args={"lru": 0, "ram": 4.0, "ram_inactive": 4.0})
+
+    def errors(prompt):
+        assert comfyui.validate(prompt)
+        pack.prompt_server.sent.clear()
+        executor.execute(prompt, str(uuid4()), {"client_id": "unit"}, ["after"])
+        return [data for event, data in executor.status_messages if event == "execution_error"]
+
+    def execute(prompt):
+        taken = len(Taker.taken)
+        assert errors(prompt) == []
+        ran = {data["node"] for event, data in pack.prompt_server.sent if event == "executing" and data["node"] is not None}
+        return (Taker.taken[taken] if len(Taker.taken) > taken else None), ran
+
+    def with_before_muted(trigger):
+        return {"bridge": {"class_type": "CacheBridge //Inspire", "inputs": {"key": "unit bridge", "tag": "unit", "trigger": trigger}},
+                "after": {"class_type": "UnitTaker", "inputs": {"data": ["bridge", 0]}}}
+
+    def with_before(trigger, text, count):
+        prompt = with_before_muted(trigger)
+        prompt["before"] = {"class_type": "UnitSource", "inputs": {"text": text, "count": count}}
+        prompt["bridge"]["inputs"]["data"] = ["before", 0]
+        return prompt
+
+    def retrieve():
+        return execute({"retrieve": {"class_type": "RetrieveBackendData //Inspire", "inputs": {"key": "unit bridge"}},
+                        "after": {"class_type": "UnitTaker", "inputs": {"data": ["retrieve", 0]}}})
+    return SimpleNamespace(queue=lambda trigger, text, count=1: execute(with_before(trigger, text, count)),
+                           queue_with_before_muted=lambda trigger: execute(with_before_muted(trigger)),
+                           error_with_before_muted=lambda trigger: errors(with_before_muted(trigger))[0],
+                           retrieve=retrieve)
+
+
+def test_the_cache_bridge_caches_what_it_takes_under_its_key(pack, bridge):
+    nodes = pack.backend_support
+    assert bridge.queue(False, "A") == (A, ALL)
+    (retrieved,) = nodes.RetrieveBackendData.doit("unit bridge")
+    assert retrieved == A and retrieved[0] is Source.made[0][0]
+    assert "unit bridge: unit\n" in nodes.ShowCachedInfo.get_data()
+
+
+def test_a_flip_either_way_takes_the_input_and_either_position_holds(bridge):
+    assert bridge.queue(False, "A") == (A, ALL)
+    assert bridge.queue(False, "B") == (A, {"bridge", "after"})
+    assert bridge.queue(True, "B") == (B, ALL)
+    data, ran = bridge.queue(False, "B")
+    assert data == B and data[0] is Source.made[1][0] and ran == {"bridge", "after"}
+    assert bridge.queue(False, "C") == (B, {"bridge", "after"})
+
+
+def test_after_a_flip_the_same_prompt_queued_again_runs_nothing(bridge):
+    bridge.queue(False, "A")
+    assert bridge.queue(True, "B") == (B, ALL)
+    assert bridge.queue(True, "B") == (None, set())
+    assert bridge.queue(True, "C") == (B, {"bridge", "after"})
+
+
+def test_a_key_removed_from_the_backend_cache_is_taken_again_with_nothing_else_changed(pack, bridge):
+    bridge.queue(False, "A")
+    assert bridge.queue(False, "A") == (None, set())
+    pack.backend_support.RemoveBackendData.doit("unit bridge")
+    assert bridge.queue(False, "A") == (A, {"bridge", "after"})
+    assert pack.backend_support.RetrieveBackendData.doit("unit bridge") == (A,)
+
+
+def test_data_that_cache_backend_data_stores_under_the_key_goes_on_without_a_flip(pack, bridge):
+    bridge.queue(False, "A")
+    pack.backend_support.CacheBackendData.doit("unit bridge", "unit", "other")
+    assert bridge.queue(False, "A") == (["other"], {"bridge", "after"})
+
+
+def test_a_flip_with_data_unlinked_gives_the_cached_data_until_data_is_linked(bridge):
+    bridge.queue(False, "A")
+    assert bridge.queue_with_before_muted(True) == (A, {"bridge", "after"})
+    assert bridge.queue_with_before_muted(True) == (None, set())
+    assert bridge.queue(True, "B") == (B, ALL)
+
+
+def test_with_data_unlinked_and_nothing_cached_the_cache_bridge_stops_the_run(bridge):
+    error = bridge.error_with_before_muted(False)
+    assert (error["node_id"], error["exception_type"]) == ("bridge", "ValueError")
+    assert Taker.taken == []
+
+
+def test_the_cache_bridge_caches_a_list_whole(pack, bridge):
+    assert bridge.queue(False, "A", count=3) == (A * 3, ALL)
+    assert pack.backend_support.RetrieveBackendData.doit("unit bridge") == (A * 3,)
+    again, ran = bridge.queue(False, "B", count=3)
+    assert len(again) == 3 and all(value is made for value, made in zip(again, Source.made[0]))
+    assert ran == {"bridge", "after"}
+
+
+def test_retrieve_backend_data_runs_again_after_the_cache_bridge_stores(bridge):
+    bridge.queue(False, "A")
+    assert bridge.retrieve() == (A, {"retrieve", "after"})
+    assert bridge.retrieve() == (None, set())
+    bridge.queue(True, "B")
+    assert bridge.retrieve() == (B, {"retrieve", "after"})

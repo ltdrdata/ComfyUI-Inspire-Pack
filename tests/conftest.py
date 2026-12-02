@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-collect_ignore = ["test_e2e_ui.py", "test_e2e_widget_catalog.py"]
+collect_ignore = ["test_e2e_ui.py", "test_e2e_widget_catalog.py", "test_e2e_cache_bridge.py"]
 
 
 class PromptServerStandIn:
@@ -61,6 +61,7 @@ def pack(imported, monkeypatch):
     backend = imported.backend_support
     monkeypatch.setattr(backend, "cache", utils.TaggedCache(backend.cache_settings))
     monkeypatch.setattr(backend, "cache_count", {})
+    monkeypatch.setattr(backend, "cache_bridge_triggers", {})
     monkeypatch.setattr(common, "changed_cache", {})
     monkeypatch.setattr(common, "changed_count_cache", {})
     monkeypatch.setattr(imported.prompt_support, "list_counter_map", {})
