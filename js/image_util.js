@@ -12,11 +12,22 @@ app.registerExtension({
 	nodeCreated(node, app) {
 		if(node.comfyClass == "LoadImage //Inspire") {
 			let w = node.widgets.find(obj => obj.name === 'image_data');
+			let keep_stored = false;
+
+			// An older frontend (1.17.4) loads the file of a pick or an upload without clearing the picture first.
+			let image = node.widgets.find(obj => obj.name === 'image');
+			let pick = image.callback;
+			image.callback = function() {
+				keep_stored = false;
+				return pick?.apply(this, arguments);
+			};
 
 			Object.defineProperty(w, 'value', {
 				set(v) {
-					if(v != '[IMAGE DATA]')
+					if(v != '[IMAGE DATA]') {
 						w._value = v;
+						keep_stored = !!v;
+					}
 				},
 				get() {
 					const stackTrace = new Error().stack;
@@ -39,12 +50,20 @@ app.registerExtension({
 				context.drawImage(v[0], 0, 0, v[0].width, v[0].height);
 
 				var base64Image = canvas.toDataURL('image/png');
-				w.value = base64Image;
+				w._value = base64Image;
 			};
 
 			Object.defineProperty(node, 'imgs', {
 				set(v) {
-					if (v && !v[0].complete) {
+					// The frontend clears the picture before it loads the file of a pick, an upload, a drop, a paste or a MaskEditor save.
+					if (!v) {
+						keep_stored = false;
+						node._img = undefined;
+						return;
+					}
+					if (keep_stored)
+						return;
+					if (!v[0].complete) {
 						let orig_onload = v[0].onload;
 						v[0].onload = function(v2) {
 							if(orig_onload)

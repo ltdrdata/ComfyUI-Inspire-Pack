@@ -55,6 +55,7 @@ node --test tests/*.test.mjs
 | `lora_block_weight.test.mjs` | The preset combo fills `block_vector`, the category filter of the LoRA list, the test presets of the XY input |
 | `inspire_flex.test.mjs` | The outputs the batch splitters grow and the inputs and multipliers of Concat Conditionings with Multiplier, also when a load or a paste links its inputs and brings back its multipliers |
 | `common.test.mjs` | The feedback of the server reaches the widget and the output it names |
+| `image_util.test.mjs` | Load Image (Inspire) keeps the picture of a loaded workflow or of a Clipspace paste when the page shows the file named in `image`, and takes the file of a pick, an upload or a MaskEditor save |
 | `regional.test.mjs` | The numbered inputs of Apply Regional IPAdapters and Apply Regional Adapters: a free input after each linked entry, an unlinked entry goes away, unlinking the pipe, the model or a prompt keeps its input |
 
 ## Chrome suites
