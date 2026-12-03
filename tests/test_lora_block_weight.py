@@ -131,6 +131,56 @@ def test_inverse_applies_one_minus_each_value(pack, tiny):
         torch.testing.assert_close(got[key], expected[key])
 
 
+IN1_SUB_BLOCKS = ["input_blocks.1.1.proj_in", "input_blocks.1.1.proj_out", "input_blocks.1.1.norm"]
+
+
+@pytest.fixture
+def tiny_sub(pack):
+    return tiny_models(IN1_SUB_BLOCKS + SD15_BLOCKS_IN_VECTOR_ORDER[1:] + [OUTSIDE])
+
+
+def shares(got, tiny, keys):
+    base, full = weights(tiny.model, tiny.clip), comfy_lora(tiny)
+
+    def share(key):
+        diff = full[key] - base[key]
+        return round(float(((got[key] - base[key]) * diff).sum() / diff.pow(2).sum()), 3)
+    return [share(key) for key in keys]
+
+
+@pytest.mark.parametrize("given,inverse,shown,applied", [
+    ("0 1 0.5", False, "0 1 0.5", [0, 1, 0.5]),
+    ("0 1", False, "0 1 1", [0, 1, 1]),
+    ("0 1 0.5 0.7 0.9", False, "0 1 0.5", [0, 1, 0.5]),
+    ("0.5 0.5 0.5", False, "0.5", [0.5, 0.5, 0.5]),
+    ("0.5", False, "0.5", [0.5, 0.5, 0.5]),
+    ("0 1 0.5", True, "1 0 0.5", [1, 0, 0.5]),
+    ("0 A a", False, "0 4.0 2.0", [0, 4, 2]),
+])
+def test_populated_vector_shows_the_value_each_sub_block_of_a_block_got(pack, tiny_sub, given, inverse, shown, applied):
+    rest = "0" if inverse else "1"
+    got, populated = lbw(pack, tiny_sub, ",".join(["1", given] + ["1"] * 15), inverse=inverse)
+    assert (populated, shares(got, tiny_sub, IN1_SUB_BLOCKS)) == (",".join([rest, shown] + [rest] * 15), applied)
+
+
+def test_a_block_with_one_sub_block_shows_the_one_value_it_got_of_many(pack, tiny_sub):
+    got, populated = lbw(pack, tiny_sub, ",".join(["1", "1", "0.5 0.25 0"] + ["1"] * 14))
+    assert (populated, shares(got, tiny_sub, SD15_BLOCKS_IN_VECTOR_ORDER[1:3])) == (",".join(["1", "1", "0.5"] + ["1"] * 14), [0.5, 1])
+
+
+def test_populated_vector_gives_the_same_weights_when_it_is_the_block_vector(pack, tiny_sub):
+    first, populated = lbw(pack, tiny_sub, ",".join(["1", "0 1", "0.5 0.25"] + ["1"] * 14))
+    again, populated_again = lbw(pack, tiny_sub, populated)
+    assert populated == populated_again == ",".join(["1", "0 1 1", "0.5"] + ["1"] * 14)
+    for key in first:
+        torch.testing.assert_close(again[key], first[key])
+
+
+def test_a_block_past_the_end_of_the_vector_adds_nothing_to_populated_vector(pack, tiny):
+    _, populated = lbw(pack, tiny, ",".join(["1"] * 11 + ["0 1"]))
+    assert populated == ",".join(["1"] * 11 + ["0"])
+
+
 @pytest.mark.parametrize("vector,populated", [
     ("SD-INS", "1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0"),
     ("SD-OUTS:1,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1", "1,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1"),
@@ -342,6 +392,15 @@ def assert_same_weights(got, expected):
 
 
 HOOK_VECTOR = "0.5,1,0,1,1,1,1,1,0.25,1,1,1,1,1,1,1,2"
+
+
+def test_sub_block_values_reach_the_weights_through_apply_lbw_a_hook_and_a_saved_file(pack, tiny_sub, tmp_path, monkeypatch, lbw_folder):
+    nodes = pack.lora_block_weight
+    made = make_lbw(pack, tiny_sub, saved_lora(pack, tiny_sub.lora, tmp_path, monkeypatch), ",".join(["1", "0 1 0.5"] + ["1"] * 15))
+    for got in (weights(*nodes.ApplyLBW.doit(tiny_sub.model, tiny_sub.clip, 0.8, 0.5, made)),
+                hooked(tiny_sub, nodes.CreateHookLBW.doit(made, 0.8, 0.5)[0]),
+                weights(*nodes.ApplyLBW.doit(tiny_sub.model, tiny_sub.clip, 0.8, 0.5, saved_and_loaded(pack, made, lbw_folder)))):
+        assert shares(got, tiny_sub, IN1_SUB_BLOCKS + SD15_BLOCKS_IN_VECTOR_ORDER[1:2]) == [0, 1, 0.5, 1]
 
 
 def test_create_hook_lbw_patches_as_apply_lbw(pack, tiny, lora_file):

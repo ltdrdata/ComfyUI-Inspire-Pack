@@ -428,7 +428,8 @@ class LoraLoaderBlockWeight:
 
         # prepare patch
         np.random.seed(seed % (2**31))
-        populated_vector_list = []
+        populated_blocks = []
+        block_values = None
         ratios = []
         ratio = 1.0
         vector_i = 1
@@ -448,10 +449,14 @@ class LoraLoaderBlockWeight:
                 else:
                     populated_ratio = ratio
 
-                populated_vector_list.append(LoraLoaderBlockWeight.norm_value(populated_ratio))
+                block_values = []
+                populated_blocks.append(block_values)
 
                 vector_i += 1
             else:
+                if last_k_unet_num != k_unet_num:
+                    block_values = None  # a block past the end of the vector has no entry in populated_vector
+
                 if len(ratios) > 0:
                     ratio = ratios.pop(0)
                 else:
@@ -464,10 +469,16 @@ class LoraLoaderBlockWeight:
 
             last_k_unet_num = k_unet_num
 
+            if block_values is not None:
+                block_values.append(LoraLoaderBlockWeight.norm_value(populated_ratio))
+
             if populated_ratio != 0:
                 block_weights[k] = v, populated_ratio
             else:
                 muted_weights.append(k)
+
+        # a block shows one value when its sub-blocks got the same value, else the value of each sub-block
+        populated_vector_list = [values[0] if len(set(values)) == 1 else ' '.join(map(str, values)) for values in populated_blocks]
 
         # prepare base patch
         ratios = LoraLoaderBlockWeight.convert_vector_value(A, B, vector[0].strip())
