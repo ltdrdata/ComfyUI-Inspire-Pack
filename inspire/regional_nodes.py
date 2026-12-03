@@ -215,7 +215,7 @@ class ToIPAdapterPipe:
     CATEGORY = "InspirePack/Util"
 
     @staticmethod
-    def doit(ipadapter, model, clip_vision, insightface=None):
+    def doit(ipadapter, model, clip_vision=None, insightface=None):
         pipe = ipadapter, model, clip_vision, insightface, lambda x: x
 
         return (pipe,)
@@ -748,7 +748,7 @@ class RegionalSeedExplorerMask:
 
             noise = prompt_support.SeedExplorer.apply_variation(noise, items, noise_device, mask, variation_method=variation_method)
         except Exception:
-            logging.error("[Inspire Pack] IGNORED: RegionalSeedExplorerColorMask is failed.")
+            logging.error("[Inspire Pack] IGNORED: RegionalSeedExplorerMask is failed.")
             traceback.print_exc()
 
         noise = noise.cpu()
@@ -835,11 +835,11 @@ class ColorMaskToDepthMask:
 
     def doit(self, color_mask, spec, base_value, dilation, flatten_method):
         specs = spec.split('\n')
-        pat = re.compile("(?P<color_code>#[A-F0-9]+):(?P<cfg>[0-9]+(.[0-9]*)?)")
+        pat = re.compile("(?P<color_code>#[0-9A-Fa-f]+):(?P<cfg>[0-9]+(.[0-9]*)?)")
 
         masks = [torch.ones((1, color_mask.shape[1], color_mask.shape[2])) * base_value]
         for x in specs:
-            match = pat.match(x)
+            match = pat.match(x.strip())
             if match:
                 mask = color_to_mask(color_mask=color_mask, mask_color=match['color_code']) * float(match['cfg'])
                 mask = utils.dilate_mask(mask, dilation)

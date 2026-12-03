@@ -115,3 +115,40 @@ def test_without_controlnet_aux_the_preprocessor_asks_to_install_it_and_stops(pa
     with pytest.raises(Exception, match="ControlNet Auxiliary Preprocessors"):
         preprocessor.apply(picture())
     assert asked == [AUX_URL]
+
+
+FACEMESH_SEGS = ((100, 150), [])
+DETECTOR_WIDGETS = {"max_faces": [10], "face": [True], "mouth": [False], "left_eyebrow": [False], "left_eye": [False],
+                    "left_pupil": [False], "right_eyebrow": [False], "right_eye": [False], "right_pupil": [False]}
+
+
+@pytest.fixture
+def facemesh(monkeypatch):
+    import nodes
+    calls = []
+
+    class Preprocessor:
+        def detect(self, image, max_faces=10, min_confidence=0.5, resolution=512):
+            calls.append(("MediaPipe-FaceMeshPreprocessor", {"max_faces": max_faces, "min_confidence": min_confidence, "resolution": resolution}))
+            return (image,)
+
+    class ToSEGS:
+        def doit(self, image, crop_factor, bbox_fill, crop_min_size, drop_size, dilation, face, mouth,
+                 left_eyebrow, left_eye, left_pupil, right_eyebrow, right_eye, right_pupil):
+            calls.append(("MediaPipeFaceMeshToSEGS", {"crop_factor": crop_factor, "bbox_fill": bbox_fill, "crop_min_size": crop_min_size,
+                                                      "drop_size": drop_size, "dilation": dilation, "face": face}))
+            return (FACEMESH_SEGS,)
+
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "MediaPipe-FaceMeshPreprocessor", Preprocessor)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "MediaPipeFaceMeshToSEGS", ToSEGS)
+    return calls
+
+
+@pytest.mark.parametrize("index,bbox_fill", [(0, True), (1, False)])
+def test_the_mediapipe_detector_detects_with_the_detailer_hook_the_detector_segs_nodes_pass_in_its_place(pack, run, facemesh, index, bbox_fill):
+    detectors = [detector for [detector] in run(pack.segs_support.MediaPipeFaceMeshDetectorProvider, **DETECTOR_WIDGETS)]
+    # BBOX Detector (SEGS) and SEGM Detector (SEGS) of the Impact Pack pass detailer_hook as the sixth argument
+    assert detectors[index].detect(picture(), 0.5, 10, 3.0, 10, object()) is FACEMESH_SEGS
+    assert facemesh == [("MediaPipe-FaceMeshPreprocessor", {"max_faces": 10, "min_confidence": 0.5, "resolution": 128}),
+                        ("MediaPipeFaceMeshToSEGS", {"crop_factor": 3.0, "bbox_fill": bbox_fill, "crop_min_size": None,
+                                                     "drop_size": 10, "dilation": 10, "face": True})]

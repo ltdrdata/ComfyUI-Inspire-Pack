@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 import torch
 from torch.testing import assert_close
@@ -15,8 +17,8 @@ def core(seed, batch=1, batch_index=None):
     return Noise_RandomNoise(seed).generate_noise(samples)
 
 
-def inspire(pack, seed, batch=1, mode="comfy", strength=0.0, variation_seed=0, method="linear", **extra):
-    noise = pack.a1111_compat.RandomNoise().get_noise(seed, "CPU", mode, variation_seed, strength, method)[0]
+def inspire(pack, seed, batch=1, mode="comfy", strength=0.0, variation_seed=0, method="linear", noise_mode="CPU", **extra):
+    noise = pack.a1111_compat.RandomNoise().get_noise(seed, noise_mode, mode, variation_seed, strength, method)[0]
     return noise.generate_noise({**latent(batch), **extra})
 
 
@@ -38,6 +40,12 @@ def test_incremental_batch_mode_gives_each_picture_the_noise_of_the_next_seed(pa
 def test_the_same_seed_gives_the_same_noise_and_another_seed_another(pack):
     assert torch.equal(inspire(pack, 5, 2, "incremental"), inspire(pack, 5, 2, "incremental"))
     assert not torch.equal(inspire(pack, 5), inspire(pack, 6))
+
+
+def test_gpu_noise_follows_the_seed_where_the_torch_device_is_not_cuda(pack):
+    gpu = dict(noise_mode="GPU(=A1111)")
+    assert torch.equal(inspire(pack, 5, **gpu), inspire(pack, 5, **gpu))
+    assert not torch.equal(inspire(pack, 5, **gpu), inspire(pack, 6, **gpu))
 
 
 @pytest.mark.parametrize("method", ["linear", "slerp"])
@@ -86,6 +94,14 @@ def test_seed_explorer_skips_an_entry_it_cannot_read(pack):
     assert torch.equal(explore(pack, "5, nine:0.3"), core(5))
 
 
+def test_seed_explorer_mixes_a_variation_into_a_start_noise_from_another_device(pack, caplog):
+    another_device = torch.device("meta")
+    start = torch.randn(1, 4, 8, 12, device=another_device)
+    noise = pack.prompt_support.SeedExplorer.apply_variation(start, ["9:1.0"], "cpu")
+    assert noise is not start and noise.device == start.device
+    assert not caplog.records
+
+
 def composite(pack, mode, x=0, y=0, size=8):
     destination = torch.zeros(1, 4, size, size)
     source = torch.ones(1, 4, 4, 4)
@@ -109,3 +125,49 @@ def test_composite_noise_cuts_off_what_falls_outside_the_destination(pack):
     expected = torch.zeros(1, 4, 8, 8)
     expected[:, :, 7:, 6:] = 1
     assert torch.equal(out, expected)
+
+
+@pytest.mark.parametrize("mode,top,left", [
+    ("center", 8, 16), ("left-top", 0, 0), ("right-top", 0, 32),
+    ("left-bottom", 16, 0), ("right-bottom", 16, 32),
+])
+def test_composite_noise_finds_the_corners_of_a_destination_that_is_not_square(pack, mode, top, left):
+    destination = torch.zeros(1, 4, 32, 48)
+    source = torch.ones(1, 4, 16, 16)
+    out = pack.prompt_support.CompositeNoise().doit(destination, source, mode, 0, 0)[0]
+    expected = torch.zeros(1, 4, 32, 48)
+    expected[:, :, top:top + 16, left:left + 16] = 1
+    assert torch.equal(out, expected)
+
+
+def test_ksampler_advanced_progress_keeps_a_start_latent_of_the_channels_of_the_model(pack, monkeypatch):
+    import comfy.latent_formats
+
+    model = SimpleNamespace(get_model_object=lambda name: comfy.latent_formats.Flux())
+    sampled = {"samples": torch.randn(1, 16, 8, 12)}
+    monkeypatch.setattr(pack.a1111_compat.KSamplerAdvanced_inspire, "sample", lambda *args, **kwargs: (sampled, None))
+
+    latent_out, progress = pack.sampler_nodes.KSamplerAdvanced_progress().doit(
+        model, True, 5, 2, 8.0, "euler", "normal", [], [], {"samples": torch.zeros(1, 4, 8, 12)},
+        0, 10000, "CPU", False, 1, False, False)
+
+    assert latent_out is sampled
+    assert progress["samples"].shape == (2, 16, 8, 12)
+
+
+def test_hypertile_tiles_a_later_run_the_way_it_tiled_the_first(pack):
+    import comfy.model_patcher
+    import comfy.patcher_extension
+
+    cpu = torch.device("cpu")
+    model = comfy.model_patcher.ModelPatcher(torch.nn.Module(), cpu, cpu)
+    (patched,) = pack.a1111_compat.HyperTileInspire().patch(model, 256, 4, 0, False, 3)
+    attn1_patch = patched.model_options['transformer_options']['patches']['attn1_patch'][0]
+
+    def tiles_of_a_run():
+        for wrapper in patched.get_wrappers(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, None):
+            wrapper(lambda: None)
+        q = torch.zeros(1, 64 * 64, 8)
+        return [attn1_patch(q, q, q, {'original_shape': [1, 4, 64, 64]})[0].shape[0] for _ in range(8)]
+
+    assert tiles_of_a_run() == tiles_of_a_run()

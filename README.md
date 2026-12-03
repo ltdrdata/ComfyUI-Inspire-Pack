@@ -99,7 +99,7 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
     * `image_load_cap`, `start_index`, `load_always` and `sort_method` work as in `Load Image List From Dir (Inspire)`. With the same values both nodes read the same images in the same order, so the texts line up with the images.
     * An image without prompt information gives an empty text and keeps its place in the lists.
   * `Global Seed (Inspire)`: This is a node that controls the global seed without a separate connection line. It only controls when the widget's name is 'seed' or 'noise_seed'. Additionally, if 'control_before_generate' is checked, it controls the seed before executing the prompt.
-    * Seeds that have been converted into inputs are excluded from the target. If you want to control the seed separately, convert it into an input and control it separately.
+    * A seed linked from another node, such as `Int`, is excluded from the target, so link a seed from an `Int` node to control it separately. The legacy Primitive node is an exception: the page writes its value into the prompt, so a seed linked from one is controlled by this node anyway.
   * `Global Sampler (Inspire)`: This node is similar to GlobalSeed and can simultaneously set the sampler_name and scheduler for all nodes in the workflow.
     * It applies only to nodes that have both sampler_name and scheduler, and it won't be effective if `GlobalSampler` is muted.
     * If some of the `sampler_name` and `scheduler` have been converted to input and connected to Primitive node, it will not apply only to the converted widget. The widget that has not been converted to input will still be affected.
@@ -196,7 +196,7 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
     * `signal_opt` is used to control the order of execution for this node; it will still run without a `signal_opt` input.
     * When using '*' as the key, it clears all data.
   * `Show Cached Info (Inspire)`: Displays information about cached data.
-    * Default tag cache size is 5. You can edit the default size of each tag in `cache_settings.json`.
+    * A tag keeps 20 entries by default. A tag whose name holds `ckpt` keeps 5, and `latent` and `image` keep 100. You can edit the size of each tag in `cache_settings.json`.
     * Runtime tag cache size can be modified on the `Show Cached Info (Inspire)` node. For example: `ckpt: 10`.
   * `Cache Backend Data [NumberKey] (Inspire)`, `Retrieve Backend Data [NumberKey] (Inspire)`, `Remove Backend Data [NumberKey] (Inspire)`: These nodes are provided for convenience in the automation process, allowing the use of numbers as keys.
   * `Cache Backend Data List (Inspire)`, `Cache Backend Data List [NumberKey] (Inspire)`: This node allows list input for backend cache. Conversely, nodes like `Cache Backend Data [NumberKey] (Inspire)` that do not accept list input will attempt to cache redundantly and overwrite existing data if provided with a list input. Therefore, it is necessary to use a unique key for each element to prevent this. This node caches the combined list. When retrieving cached backend data through this node, the output is in the form of a list.
@@ -241,12 +241,12 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
   * `Worklist To Item List (Inspire)`: The list in ComfyUI allows for repeated execution of a sub-workflow. This groups these repetitions (a.k.a. list) into a single ITEM_LIST output. ITEM_LIST can then be used in ForeachList.
   * `▶Foreach List (Inspire)`: A starting node for performing iterative tasks by retrieving items one by one from the ITEM_LIST.\nGenerate a new intermediate_output using item and intermediate_output as inputs, then connect it to ForeachListEnd.\nNOTE:If initial_input is omitted, the first item in item_list is used as the initial value, and the processing starts from the second item in item_list.
   * `Foreach List◀ (Inspire)`: An end node for performing iterative tasks by retrieving items one by one from the ITEM_LIST.\nNOTE:Directly connect the outputs of ForeachListBegin to 'flow_control' and 'remained_list'.
-  * `Drop List (Inspire)`: Removes all items from the ITEM_LIST. If the ITEM_LIST generated through this node is passed to ForeachListEnd, the process is immediately terminated.
+  * `Drop Items (Inspire)`: Removes all items from the ITEM_LIST. If the ITEM_LIST generated through this node is passed to ForeachListEnd, the process is immediately terminated.
 
 ### Util - Utilities
   * `ToIPAdapterPipe (Inspire)`, `FromIPAdapterPipe (Inspire)`: These nodes assists in conveniently using the bundled ipadapter_model, clip_vision, and model required for applying IPAdapter.
   * `List Counter (Inspire)`: When each item in the list traverses through this node, it increments a counter by one, generating an integer value.
-  * `RGB Hex To HSV (Inspire)`: Convert an RGB hex string like `#FFD500` to HSV:
+  * `RGB Hex To HSV (Inspire)`: Convert an RGB hex string like `#FFD500` to `hue` (0 to 360), `saturation` and `value` (0 to 1).
    
 ## Credits
 

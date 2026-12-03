@@ -1,4 +1,5 @@
 import comfy
+import comfy.patcher_extension
 import torch
 from .libs import utils
 from einops import rearrange
@@ -391,7 +392,10 @@ class HyperTileInspire:
         temp = None
 
         rand_obj = random.Random()
-        rand_obj.seed(seed)
+
+        def seed_tiles(executor, *args, **kwargs):
+            rand_obj.seed(seed)
+            return executor(*args, **kwargs)
 
         def hypertile_in(q, k, v, extra_options):
             nonlocal temp
@@ -437,6 +441,7 @@ class HyperTileInspire:
             return out
 
         m = model.clone()
+        m.add_wrapper(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, seed_tiles)
         m.set_model_attn1_patch(hypertile_in)
         m.set_model_attn1_output_patch(hypertile_out)
         return (m, )

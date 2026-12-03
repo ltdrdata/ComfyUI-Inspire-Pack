@@ -117,6 +117,17 @@ def test_the_workflow_saved_with_the_picture_reproduces_the_seed(pack, mode):
         assert saved(data, 1) == [100, False, "increment", "7"]
 
 
+def test_a_seed_that_comes_from_a_link_stays_out_of_the_saved_workflow_and_of_the_page(pack):
+    prompt, workflow = seeded(100, True, "increment")
+    linked = next(node for node in workflow["nodes"] if node["id"] == 6)
+    linked["widgets_values"] = [20, "fixed", 20, 8, "euler", "normal", 1]
+    workflow["widget_idx_map"]["6"]["seed"] = 0
+    data = submit(pack, prompt, workflow)
+    assert data["prompt"]["6"]["inputs"]["seed"] == ["9", 0]
+    assert saved(data, 6) == [20, "fixed", 20, 8, "euler", "normal", 1]
+    assert events(pack, "inspire-global-seed")[0]["seed_map"] == {"3": 101, "4": 101, "5": 101}
+
+
 INNER = "5c8a2323-3962-42a4-be50-8ac3215cf956"
 OUTER = "7b7e3e39-abbc-4a59-809b-6e60f27b8d4a"
 
@@ -235,6 +246,39 @@ def test_global_sampler_leaves_a_linked_scheduler_linked(pack):
     assert data["prompt"]["5"]["inputs"]["sampler_name"] == "dpmpp_2m"
     assert data["prompt"]["5"]["inputs"]["scheduler"] == ["9", 0]
     assert saved(data, 5) == [1, "fixed", 20, 8, "dpmpp_2m", 1]
+
+
+def test_global_sampler_leaves_a_scheduler_that_the_node_does_not_offer(pack, comfyui):
+    prompt, workflow = sampled(scheduler="AYS SD1")
+    prompt["6"] = {"class_type": "KSampler //Inspire", "inputs": {"seed": 1, "sampler_name": "euler", "scheduler": "normal"}}
+    workflow["nodes"].append({"id": 6, "type": "KSampler //Inspire", "widgets_values": [1, "fixed", 20, 8, "euler", "normal", 1]})
+    workflow["widget_idx_map"]["6"] = {"seed": 0, "sampler_name": 4, "scheduler": 5}
+    data = submit(pack, prompt, workflow)
+    assert (data["prompt"]["3"]["inputs"]["sampler_name"], data["prompt"]["3"]["inputs"]["scheduler"]) == ("dpmpp_2m", "normal")
+    assert saved(data, 3)[4:6] == ["dpmpp_2m", "normal"]
+    assert (data["prompt"]["6"]["inputs"]["sampler_name"], data["prompt"]["6"]["inputs"]["scheduler"]) == ("dpmpp_2m", "AYS SD1")
+    feedback = [(item["node_id"], item["widget_name"]) for item in events(pack, "inspire-node-feedback")]
+    assert ("3", "scheduler") not in feedback and ("6", "scheduler") in feedback
+
+
+def test_global_sampler_sets_the_scheduler_of_a_node_that_lists_its_options_as_a_v3_node_does(pack, monkeypatch):
+    import nodes
+
+    class Sampler:
+        @classmethod
+        def INPUT_TYPES(cls):
+            return {"required": {"sampler_name": ("COMBO", {"options": ["euler", "dpmpp_2m"]}),
+                                 "scheduler": ("COMBO", {"options": ["normal", "karras"], "multiselect": False})}}
+
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "SamplerOfTheTest", Sampler)
+    for scheduler, expected in (("karras", "karras"), ("AYS SD1", "normal")):
+        prompt, workflow = sampled(scheduler=scheduler)
+        prompt["6"] = {"class_type": "SamplerOfTheTest", "inputs": {"sampler_name": "euler", "scheduler": "normal"}}
+        workflow["nodes"].append({"id": 6, "type": "SamplerOfTheTest", "widgets_values": ["euler", "normal"]})
+        workflow["widget_idx_map"]["6"] = {"sampler_name": 0, "scheduler": 1}
+        data = submit(pack, prompt, workflow)
+        assert saved(data, 6) == ["dpmpp_2m", expected]
+        assert data["prompt"]["6"]["inputs"]["scheduler"] == expected
 
 
 def test_a_muted_global_sampler_changes_nothing(pack):

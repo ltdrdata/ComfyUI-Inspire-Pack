@@ -9,15 +9,19 @@ import folder_paths
 import logging
 
 
+def noise_generator(noise_device, seed):
+    if torch.device(noise_device).type == "cpu":
+        return torch.manual_seed(seed)
+
+    torch.cuda.manual_seed(seed)
+    return None
+
+
 def apply_variation_noise(latent_image, noise_device, variation_seed, variation_strength, mask=None, variation_method='linear'):
     latent_size = latent_image.size()
     latent_size_1batch = [1] + list(latent_size)[1:]
 
-    if noise_device == "cpu":
-        variation_generator = torch.manual_seed(variation_seed)
-    else:
-        torch.cuda.manual_seed(variation_seed)
-        variation_generator = None
+    variation_generator = noise_generator(noise_device, variation_seed)
 
     variation_latent = torch.randn(latent_size_1batch, dtype=latent_image.dtype, layout=latent_image.layout,
                                    generator=variation_generator, device=noise_device)
@@ -27,7 +31,7 @@ def apply_variation_noise(latent_image, noise_device, variation_seed, variation_
     if variation_strength == 0:
         return latent_image
     elif mask is None:
-        result = (1 - variation_strength) * latent_image + variation_strength * variation_noise
+        result = (1 - variation_strength) * latent_image + variation_strength * variation_noise.to(latent_image.device)
     else:
         # this seems precision is not enough when variation_strength is 0.0
         mixed_noise = mix_noise(latent_image, variation_noise, variation_strength, variation_method=variation_method)
@@ -83,11 +87,7 @@ def prepare_noise(latent_image, seed, noise_inds=None, noise_device="cpu", incre
     latent_size_1batch = [1] + list(latent_size)[1:]
 
     if variation_strength is not None and variation_strength > 0 or incremental_seed_mode.startswith("variation str inc"):
-        if noise_device == "cpu":
-            variation_generator = torch.manual_seed(variation_seed)
-        else:
-            torch.cuda.manual_seed(variation_seed)
-            variation_generator = None
+        variation_generator = noise_generator(noise_device, variation_seed)
 
         variation_latent = torch.randn(latent_size_1batch, dtype=latent_image.dtype, layout=latent_image.layout,
                                        generator=variation_generator, device=noise_device)
@@ -115,11 +115,7 @@ def prepare_noise(latent_image, seed, noise_inds=None, noise_device="cpu", incre
 
         latents = None
         for i in range(batch_cnt):
-            if noise_device == "cpu":
-                generator = torch.manual_seed(seed+i)
-            else:
-                torch.cuda.manual_seed(seed+i)
-                generator = None
+            generator = noise_generator(noise_device, seed+i)
 
             latent = torch.randn(latent_size_1batch, dtype=latent_image.dtype, layout=latent_image.layout,
                                  generator=generator, device=noise_device)
@@ -139,11 +135,7 @@ def prepare_noise(latent_image, seed, noise_inds=None, noise_device="cpu", incre
 
         latents = None
         for i in range(batch_cnt):
-            if noise_device == "cpu":
-                generator = torch.manual_seed(seed)
-            else:
-                torch.cuda.manual_seed(seed)
-                generator = None
+            generator = noise_generator(noise_device, seed)
 
             latent = torch.randn(latent_size_1batch, dtype=latent_image.dtype, layout=latent_image.layout,
                                  generator=generator, device=noise_device)
@@ -159,11 +151,7 @@ def prepare_noise(latent_image, seed, noise_inds=None, noise_device="cpu", incre
         return latents
 
     # method: comfy batch noise
-    if noise_device == "cpu":
-        generator = torch.manual_seed(seed)
-    else:
-        torch.cuda.manual_seed(seed)
-        generator = None
+    generator = noise_generator(noise_device, seed)
 
     if noise_inds is None:
         latents = torch.randn(latent_image.size(), dtype=latent_image.dtype, layout=latent_image.layout,

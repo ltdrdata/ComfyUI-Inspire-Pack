@@ -79,6 +79,13 @@ def test_saved_cache_settings_change_how_many_entries_a_tag_keeps(pack):
     assert cache["unit latent"] == ("", (False, "L")) and cache[7] == ("image", (False, "I"))
 
 
+def test_saved_cache_settings_take_a_blank_line_among_them(pack):
+    cached(pack)
+    edited = get(pack, "/inspire/cache/list")[1].replace("ckpt: 5", "ckpt: 1\n")
+    assert call(pack, ("POST", "/inspire/cache/settings", edited)) == [(200, "OK")]
+    assert "ckpt: 1" in get(pack, "/inspire/cache/list")[1]
+
+
 def test_settings_that_are_not_numbers_are_refused_and_the_cache_is_kept(pack):
     cached(pack)
     status, text = call(pack, ("POST", "/inspire/cache/settings", SETTINGS + "ckpt: many"))[0]

@@ -2,7 +2,7 @@ import logging
 
 from comfy_execution.graph_utils import GraphBuilder, is_link
 from .libs.utils import any_typ
-from .libs.common import update_node_status, ListWrapper
+from .libs.common import update_node_status, ListWrapper, Passthrough
 
 class FloatRange:
     @classmethod
@@ -35,10 +35,11 @@ class FloatRange:
         res = []
         x = start
         last = x
-        while x <= stop and limit > 0:
+        remaining = limit
+        while x <= stop and remaining > 0:
             res.append(x)
             last = x
-            limit -= 1
+            remaining -= 1
             x += step
 
         if ensure_end and last != stop:
@@ -80,6 +81,8 @@ class WorklistToItemList:
 # https://github.com/BadCafeCode/execution-inversion-demo-comfyui/blob/main/flow_control.py
 
 class ForeachListBegin:
+    NOT_IDEMPOTENT = True
+
     @classmethod
     def INPUT_TYPES(s):
         return {"required": {
@@ -105,6 +108,9 @@ class ForeachListBegin:
     CATEGORY = "InspirePack/List"
 
     def doit(self, item_list, initial_input=None):
+        if isinstance(initial_input, Passthrough):
+            initial_input = initial_input.value
+
         if initial_input is None:
             initial_input = item_list[0]
             item_list = item_list[1:]
@@ -211,7 +217,10 @@ class ForeachListEnd:
         new_open = graph.lookup_node(open_node)
 
         new_open.set_input("item_list", remained_list)
-        new_open.set_input("initial_input", intermediate_output)
+        if is_link(intermediate_output):
+            new_open.set_input("initial_input", Passthrough(intermediate_output))
+        else:
+            new_open.set_input("initial_input", intermediate_output)
 
         my_clone = graph.lookup_node("Recurse" )
         result = (my_clone.out(0),)

@@ -93,7 +93,7 @@ class ConditioningStretch:
         for t in conditioning:
 
             n = [t[0], t[1].copy()]
-            if 'area' in n[1]:
+            if 'area' in n[1] and n[1]['area'][0] != 'percentage':
                 newWidth *= scalar
                 newHeight *= scalar
 
@@ -133,7 +133,7 @@ class ConditioningUpscale:
         for t in conditioning:
 
             n = [t[0], t[1].copy()]
-            if 'area' in n[1]:
+            if 'area' in n[1] and n[1]['area'][0] != 'percentage':
                 n[1]['area'] = tuple(map(lambda x: ((x * scalar + 7) >> 3) << 3, n[1]['area']))
 
             c.append(n)

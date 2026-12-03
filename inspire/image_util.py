@@ -90,7 +90,7 @@ class LoadImagesFromDirBatch:
 
     def load_images(self, directory: str, image_load_cap: int = 0, start_index: int = 0, load_always=False, sort_method=None):
         if not os.path.isdir(directory):
-            raise FileNotFoundError(f"Directory '{directory} cannot be found.'")
+            raise FileNotFoundError(f"Directory '{directory}' cannot be found.")
         dir_files = os.listdir(directory)
         if len(dir_files) == 0:
             raise FileNotFoundError(f"No files in directory '{directory}'.")
@@ -139,10 +139,13 @@ class LoadImagesFromDirBatch:
             image_paths.append(image_path)
             image_count += 1
 
+        if len(images) == 0:
+            raise FileNotFoundError(f"No picture to load in directory '{directory}' from start_index {start_index}.")
+
         if len(images) == 1:
             return (images[0], masks[0], 1, json.dumps(image_paths), )
 
-        elif len(images) > 1:
+        else:
             image1 = images[0]
             mask1 = None
 
@@ -154,8 +157,7 @@ class LoadImagesFromDirBatch:
             for mask2 in masks:
                 if has_non_empty_mask:
                     if image1.shape[1:3] != mask2.shape:
-                        mask2 = torch.nn.functional.interpolate(mask2.unsqueeze(0).unsqueeze(0), size=(image1.shape[1], image1.shape[2]), mode='bilinear', align_corners=False)
-                        mask2 = mask2.squeeze(0)
+                        mask2 = comfy.utils.common_upscale(mask2.unsqueeze(0).unsqueeze(0), image1.shape[2], image1.shape[1], "bilinear", "center").squeeze(0)
                     else:
                         mask2 = mask2.unsqueeze(0)
                 else:
@@ -446,8 +448,8 @@ class ColorMapToMasks:
     CATEGORY = "InspirePack/Util"
 
     def doit(self, color_map, max_count, min_pixels):
-        if len(color_map) > 0:
-            logging.warning("[Inspire Pack] ColorMapToMasks - Sure, here's the translation: `color_map` can only be a single image. Only the first image will be processed. If you want to utilize the remaining images, convert the Image Batch to an Image List.")
+        if len(color_map) > 1:
+            logging.warning("[Inspire Pack] ColorMapToMasks - `color_map` can only be a single image. Only the first image will be processed. If you want to utilize the remaining images, convert the Image Batch to an Image List.")
 
         top_colors = top_k_colors(color_map[0], max_count, min_pixels)
 
@@ -462,7 +464,7 @@ class ColorMapToMasks:
 
         if masks is None:
             masks = torch.zeros_like(color_map[0, :, :, 0])
-            masks.unsqueeze(0)
+            masks = masks.unsqueeze(0)
 
         return (masks,)
 
