@@ -52,6 +52,12 @@ def parse_unet_num(s):
         return int(s)
 
 
+def lbw_layers(lbw_model):
+    if 'layers' in lbw_model:
+        return lbw_model['layers']
+    return [{**lbw_model, 'strength_model': 1.0, 'strength_clip': 1.0}]
+
+
 class MakeLBW:
     @classmethod
     def INPUT_TYPES(s):
@@ -75,7 +81,8 @@ class MakeLBW:
                              "preset": (preset,),
                              "block_vector": ("STRING", {"multiline": True, "placeholder": "block weight vectors", "default": "1,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1", "pysssss.autocomplete": False}),
                              "bypass": ("BOOLEAN", {"default": False, "label_on": "True", "label_off": "False"}),
-                             }
+                             },
+                "optional": {"prev_lbw_model": ("LBW_MODEL",)},
                 }
 
     RETURN_TYPES = ("LBW_MODEL", "STRING")
@@ -84,13 +91,16 @@ class MakeLBW:
 
     CATEGORY = "InspirePack/LoraBlockWeight"
 
-    DESCRIPTION = "Instead of directly applying the LoRA Block Weight to the MODEL, it is generated in a separate LBW_MODEL form."
+    DESCRIPTION = "Instead of directly applying the LoRA Block Weight to the MODEL, it is generated in a separate LBW_MODEL form. With prev_lbw_model, the LoRA goes on that LBW_MODEL and both are one LBW_MODEL."
 
     def __init__(self):
         self.loaded_lora = None
 
-    def doit(self, model, clip, lora_name, inverse, seed, A, B, preset, block_vector, bypass=False, category_filter=None):
+    def doit(self, model, clip, lora_name, inverse, seed, A, B, preset, block_vector, bypass=False, category_filter=None, prev_lbw_model=None):
         if bypass:
+            if prev_lbw_model is not None:
+                return prev_lbw_model, ""
+
             return {'blocks': {}, 'muted': []}, ""
 
         lora_path = folder_paths.get_full_path("loras", lora_name)
@@ -112,6 +122,9 @@ class MakeLBW:
                         'blocks': block_weights,
                         'muted': muted_weights
                     }
+        if prev_lbw_model is not None:
+            lbw_model = {'layers': lbw_layers(prev_lbw_model) + lbw_layers(lbw_model)}
+
         return lbw_model, populated_vector
 
 
@@ -552,25 +565,56 @@ class ApplyLBW:
 
     @staticmethod
     def doit(model, clip, strength_model, strength_clip, lbw_model):
-        block_weights = lbw_model['blocks']
-        muted_weights = lbw_model['muted']
-
         new_modelpatcher = model.clone()
         new_clip = clip.clone()
 
-        muted_weights = set(muted_weights)
+        for layer in lbw_layers(lbw_model):
+            muted_weights = set(layer['muted'])
 
-        by_ratio = {}
-        for k, v in block_weights.items():
-            weights, ratio = v
-            if k not in muted_weights:
-                by_ratio.setdefault(ratio, {})[k] = weights
+            by_ratio = {}
+            for k, v in layer['blocks'].items():
+                weights, ratio = v
+                if k not in muted_weights:
+                    by_ratio.setdefault(ratio, {})[k] = weights
 
-        for ratio, patches in by_ratio.items():
-            new_modelpatcher.add_patches(patches, strength_model * ratio)
-            new_clip.add_patches(patches, strength_clip * ratio)
+            for ratio, patches in by_ratio.items():
+                new_modelpatcher.add_patches(patches, strength_model * layer['strength_model'] * ratio)
+                new_clip.add_patches(patches, strength_clip * layer['strength_clip'] * ratio)
 
         return new_modelpatcher, new_clip
+
+
+class StackLBW:
+    @classmethod
+    def INPUT_TYPES(s):
+        # prev_lbw_model is the first input, so that a bypassed node passes on what was stacked before it
+        return {"required": {
+                    "strength_model": ("FLOAT", {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01}),
+                    "strength_clip": ("FLOAT", {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01}),
+                },
+                "optional": {
+                    "prev_lbw_model": ("LBW_MODEL",),
+                    "lbw_model": ("LBW_MODEL",),
+                }}
+
+    RETURN_TYPES = ("LBW_MODEL",)
+    FUNCTION = "doit"
+
+    CATEGORY = "InspirePack/LoraBlockWeight"
+
+    DESCRIPTION = "Put LBW_MODEL on prev_lbw_model with its own strengths, as one LBW_MODEL. It applies and saves as Apply LoRA Block Weight nodes one after the other do."
+
+    @staticmethod
+    def doit(strength_model, strength_clip, prev_lbw_model=None, lbw_model=None):
+        layers = []
+        if prev_lbw_model is not None:
+            layers += lbw_layers(prev_lbw_model)
+
+        if lbw_model is not None:
+            layers += [{**layer, 'strength_model': layer['strength_model'] * strength_model, 'strength_clip': layer['strength_clip'] * strength_clip}
+                       for layer in lbw_layers(lbw_model)]
+
+        return ({'layers': layers},)
 
 
 class CreateHookLBW:
@@ -602,17 +646,22 @@ class CreateHookLBW:
 
         # a WeightHook has one strength, so the weights of each ratio get a hook of their own.
         # each target takes only the keys of its own model, as with Create Hook LoRA.
-        patches_by_ratio = {}
-        for k, (weights, ratio) in lbw_model['blocks'].items():
-            patches_by_ratio.setdefault(ratio, {})[k] = weights
-
         hooks = comfy.hooks.HookGroup()
-        for ratio, patches in patches_by_ratio.items():
-            hook = comfy.hooks.WeightHook(strength_model=strength_model * ratio, strength_clip=strength_clip * ratio)
-            hook.weights = patches
-            hook.weights_clip = patches
-            hook.need_weight_init = False
-            hooks.add(hook)
+        for layer in lbw_layers(lbw_model):
+            layer_model, layer_clip = strength_model * layer['strength_model'], strength_clip * layer['strength_clip']
+            if layer_model == 0 and layer_clip == 0:
+                continue
+
+            patches_by_ratio = {}
+            for k, (weights, ratio) in layer['blocks'].items():
+                patches_by_ratio.setdefault(ratio, {})[k] = weights
+
+            for ratio, patches in patches_by_ratio.items():
+                hook = comfy.hooks.WeightHook(strength_model=layer_model * ratio, strength_clip=layer_clip * ratio)
+                hook.weights = patches
+                hook.weights_clip = patches
+                hook.need_weight_init = False
+                hooks.add(hook)
 
         return (prev_hooks.clone_and_combine(hooks),)
 
@@ -1080,6 +1129,7 @@ class LoadLBW:
         files = folder_paths.get_filename_list('lbw_models')
         return {"required": {
             "lbw_model": [sorted(files), ]},
+            "optional": {"prev_lbw_model": ("LBW_MODEL",)},
         }
 
     RETURN_TYPES = ("LBW_MODEL",)
@@ -1087,7 +1137,7 @@ class LoadLBW:
 
     CATEGORY = "InspirePack/LoraBlockWeight"
 
-    DESCRIPTION = "Load LBW_MODEL from .lbw.safetensors file"
+    DESCRIPTION = "Load LBW_MODEL from .lbw.safetensors file. With prev_lbw_model, the file goes on that LBW_MODEL and both are one LBW_MODEL."
 
     @staticmethod
     def decode_dict(encoded_dict, tensor_dict):
@@ -1119,6 +1169,12 @@ class LoadLBW:
         encoded_dict = json.loads(metadata.get('blocks', '{}'))
         muted_blocks = ast.literal_eval(metadata.get('muted_blocks', '[]'))
 
+        if metadata.get('format') == 'Inspire LBW 2.0':
+            strengths = json.loads(metadata['strengths'])
+            layers = [{'blocks': LoadLBW.decode_dict(blocks, tensor_dict), 'muted': muted, 'strength_model': strength_model, 'strength_clip': strength_clip}
+                      for blocks, muted, (strength_model, strength_clip) in zip(encoded_dict, muted_blocks, strengths)]
+            return {'layers': layers}, metadata
+
         decoded_dict = LoadLBW.decode_dict(encoded_dict, tensor_dict)
 
         lbw_model = {
@@ -1128,9 +1184,12 @@ class LoadLBW:
 
         return lbw_model, metadata
 
-    def doit(self, lbw_model):
+    def doit(self, lbw_model, prev_lbw_model=None):
         lbw_path = folder_paths.get_full_path("lbw_models", lbw_model)
         lbw_model, _ = LoadLBW.load(lbw_path)
+        if prev_lbw_model is not None:
+            lbw_model = {'layers': lbw_layers(prev_lbw_model) + lbw_layers(lbw_model)}
+
         return (lbw_model,)
 
 
@@ -1154,42 +1213,40 @@ class SaveLBW:
     DESCRIPTION = "Save LBW_MODEL as a .lbw.safetensors file"
 
     @staticmethod
-    def encode_dict(original_dict):
-        tensor_dict = {}
+    def encode_dict(original_dict, tensors_by_id):
         encoded_dict = {}
-        counter = 0
-
-        def generate_unique_id():
-            nonlocal counter
-            counter += 1
-            return f"t{counter}"
 
         def encode_value(value):
             if isinstance(value, torch.Tensor):
-                unique_id = generate_unique_id()
-                tensor_dict[unique_id] = value
-                return unique_id
+                return tensors_by_id.setdefault(id(value), (f"t{len(tensors_by_id) + 1}", value))[0]
             return value
 
         for k, (patch, ratio) in original_dict.items():
             kind, values = (patch.name, patch.weights) if isinstance(patch, comfy.weight_adapter.WeightAdapterBase) else patch
             encoded_dict[str(k)] = (kind, tuple(encode_value(v) for v in values)), ratio
 
-        return encoded_dict, tensor_dict
+        return encoded_dict
 
     @staticmethod
     def save(lbw_model, file, metadata):
-        for k in list(lbw_model['blocks']) + lbw_model['muted']:
-            if isinstance(k, tuple) and len(k) > 2:
-                raise ValueError(f"[SaveLBW] '{k[0]}' is patched through the function '{k[2].__name__}', which an .lbw.safetensors file cannot hold")
+        layers = lbw_layers(lbw_model)
+        for layer in layers:
+            for k in list(layer['blocks']) + layer['muted']:
+                if isinstance(k, tuple) and len(k) > 2:
+                    raise ValueError(f"[SaveLBW] '{k[0]}' is patched through the function '{k[2].__name__}', which an .lbw.safetensors file cannot hold")
 
-        metadata['format'] = 'Inspire LBW 1.0'
-        weighted_blocks = lbw_model['blocks']
-        metadata['muted_blocks'] = str(lbw_model['muted'])
-        encoded_dict, tensor_dict = SaveLBW.encode_dict(weighted_blocks)
-        metadata['blocks'] = json.dumps(encoded_dict)
+        tensors_by_id = {}
+        if 'layers' in lbw_model:
+            metadata['format'] = 'Inspire LBW 2.0'
+            metadata['muted_blocks'] = str([layer['muted'] for layer in layers])
+            metadata['strengths'] = json.dumps([(layer['strength_model'], layer['strength_clip']) for layer in layers])
+            metadata['blocks'] = json.dumps([SaveLBW.encode_dict(layer['blocks'], tensors_by_id) for layer in layers])
+        else:
+            metadata['format'] = 'Inspire LBW 1.0'
+            metadata['muted_blocks'] = str(lbw_model['muted'])
+            metadata['blocks'] = json.dumps(SaveLBW.encode_dict(lbw_model['blocks'], tensors_by_id))
 
-        comfy.utils.save_torch_file(tensor_dict, file, metadata=metadata)
+        comfy.utils.save_torch_file(dict(tensors_by_id.values()), file, metadata=metadata)
 
     def doit(self, lbw_model, filename_prefix="ComfyUI", prompt=None, extra_pnginfo=None):
         full_output_folder, filename, counter, subfolder, filename_prefix = folder_paths.get_save_image_path(filename_prefix, self.output_dir)
@@ -1228,6 +1285,7 @@ NODE_CLASS_MAPPINGS = {
     "LoraBlockInfo //Inspire": LoraBlockInfo,
     "MakeLBW //Inspire": MakeLBW,
     "ApplyLBW //Inspire": ApplyLBW,
+    "StackLBW //Inspire": StackLBW,
     "CreateHookLBW //Inspire": CreateHookLBW,
     "SaveLBW //Inspire": SaveLBW,
     "LoadLBW //Inspire": LoadLBW,
@@ -1239,6 +1297,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "LoraBlockInfo //Inspire": "LoRA Block Info",
     "MakeLBW //Inspire": "Make LoRA Block Weight",
     "ApplyLBW //Inspire": "Apply LoRA Block Weight",
+    "StackLBW //Inspire": "Stack LoRA Block Weight",
     "CreateHookLBW //Inspire": "Create Hook LoRA Block Weight",
     "SaveLBW //Inspire": "Save LoRA Block Weight",
     "LoadLBW //Inspire": "Load LoRA Block Weight",

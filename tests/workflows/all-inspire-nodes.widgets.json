@@ -2516,6 +2516,20 @@
           "value": false
         }
       ]
+    },
+    {
+      "id": "117",
+      "type": "StackLBW //Inspire",
+      "widgets": [
+        {
+          "name": "strength_model",
+          "value": 1
+        },
+        {
+          "name": "strength_clip",
+          "value": 1
+        }
+      ]
     }
   ]
 }

@@ -23,10 +23,11 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
   * `XY Input: LoRA Block Weight`: This is a node in the [Efficiency Nodes](https://github.com/LucianoCirino/efficiency-nodes-comfyui)' XY Plot that allows you to use Lora block weight.
       * You must ensure that X and Y connections are made, and dependencies should be connected to the XY Plot.
       * Note: To use this feature, update `Efficient Nodes` to a version released after September 3rd.
-  * Make LoRA Block Weight: Instead of directly applying the LoRA Block Weight to the MODEL, it is generated in a separate LBW_MODEL form
+  * Make LoRA Block Weight: Instead of directly applying the LoRA Block Weight to the MODEL, it is generated in a separate LBW_MODEL form. With `prev_lbw_model` linked, its LoRA goes on that LBW_MODEL and both are one LBW_MODEL, so `Make LoRA Block Weight` nodes can be linked one into the next.
   * Apply LoRA Block Weight: Apply LBW_MODEL to MODEL and CLIP
-  * Save LoRA Block Weight: Save LBW_MODEL as a .lbw.safetensors file
-  * Load LoRA Block Weight: Load LBW_MODEL from .lbw.safetensors file
+  * Stack LoRA Block Weight: Put an LBW_MODEL on `prev_lbw_model`, with a `strength_model` and `strength_clip` of its own, as one LBW_MODEL: the node for a LoRA that needs strengths of its own in a stack. The stack applies as `Apply LoRA Block Weight` nodes one after the other do, so several LoRAs with their block weights go into one `Apply LoRA Block Weight`, one `Create Hook LoRA Block Weight` or one .lbw.safetensors file. A bypassed `Stack LoRA Block Weight` passes on `prev_lbw_model`, so its LoRA is off.
+  * Save LoRA Block Weight: Save LBW_MODEL as a .lbw.safetensors file. The LBW_MODEL of `Make LoRA Block Weight` or of a file of one LoRA is written as before. An LBW_MODEL that went through `Stack LoRA Block Weight`, also with one LoRA, is written as a stack, which needs this version or a newer one to load: an older version stops at it.
+  * Load LoRA Block Weight: Load LBW_MODEL from .lbw.safetensors file. `prev_lbw_model` works as in `Make LoRA Block Weight`.
   * Create Hook LoRA Block Weight: Turn LBW_MODEL into HOOKS for the hook nodes of ComfyUI, such as `Set CLIP Hooks`, `Cond Set Props` and `Set Hook Keyframes`. `strength_model`, `strength_clip` and `prev_hooks` work as in `Create Hook LoRA`.
       * Use the HOOKS with a MODEL and CLIP the LoRA is not applied to. With `LoRA Loader (Block Weight)` or `Apply LoRA Block Weight` for the same LoRA, the LoRA is applied twice.
 
