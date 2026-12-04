@@ -14,12 +14,21 @@ from safetensors.torch import safe_open
 import ast
 import logging
 
+from comfy_execution.utils import get_executing_context
 from server import PromptServer
 from .libs import utils
 
 
 model_path = folder_paths.models_dir
 utils.add_folder_path_and_extensions("lbw_models", [os.path.join(model_path, "lbw_models")], {'.safetensors'})
+
+
+def warn_on_node(text):
+    """Says in the log and on the node that is running, in the page, that the weights do not fit the LoRA. The Impact Pack draws the mark."""
+    logging.warning(f"[Inspire Pack] LoRA Block Weight: {text}")
+    context = get_executing_context()
+    if context is not None:
+        PromptServer.instance.send_sync("impact-node-warning", {"node_id": context.node_id, "text": text}, PromptServer.instance.client_id)
 
 
 def is_numeric_string(input_str):
@@ -154,9 +163,6 @@ class LoraLoaderBlockWeight:
 
     @staticmethod
     def validate(vectors):
-        if len(vectors) < 12:
-            return False
-
         for x in vectors:
             if x in ['R', 'r', 'U', 'u', 'A', 'a', 'B', 'b'] or is_numeric_string(x):
                 continue
@@ -211,7 +217,7 @@ class LoraLoaderBlockWeight:
             return value
 
     @staticmethod
-    def block_spec_parser(loaded, spec):
+    def block_spec_parser(loaded, spec, notes):
         if not spec.startswith("%"):
             return spec
         else:
@@ -286,9 +292,17 @@ class LoraLoaderBlockWeight:
             single_blocks = [default_spec] * len(single_blocks_set)
             layer_blocks = [default_spec] * len(layer_blocks_set)
 
+            counts = {'in': len(input_blocks), 'mid': len(middle_blocks), 'out': len(output_blocks),
+                      'double': len(double_blocks), 'single': len(single_blocks), 'layer': len(layer_blocks)}
+            no_block = []
+            not_read = []
+
             for item in items:
                 match = pat2.match(item)
                 if match:
+                    if max(int(match[2]), 1) > min(int(match[3]), counts[match[1]]):
+                        no_block.append(item)
+
                     for x in range(int(match[2])-1, int(match[3])):
                         value = float(match[4])
 
@@ -315,6 +329,9 @@ class LoraLoaderBlockWeight:
                     value = float(match[3])
                     x = int(match[2]) - 1
 
+                    if not 0 <= x < counts[match[1]]:
+                        no_block.append(item)
+
                     if x < 0:
                         continue
 
@@ -337,6 +354,9 @@ class LoraLoaderBlockWeight:
                 if match:
                     value = float(match[2])
 
+                    if counts[match[1]] == 0:
+                        no_block.append(item)
+
                     if match[1] == 'in':
                         input_blocks = [value] * len(input_blocks)
                     elif match[1] == 'out':
@@ -352,6 +372,14 @@ class LoraLoaderBlockWeight:
 
                     continue
 
+                if item != '' and not pat1.match(item):
+                    not_read.append(item)
+
+            if no_block:
+                notes.append(f"the LoRA has no block for {', '.join(no_block)}")
+            if not_read:
+                notes.append(f"not read: {', '.join(not_read)}")
+
             # concat specs
             res = [str(base_spec)]
             for x in (input_blocks + middle_blocks + output_blocks + double_blocks + single_blocks + layer_blocks):
@@ -365,7 +393,8 @@ class LoraLoaderBlockWeight:
         key_map = comfy.lora.model_lora_keys_clip(clip.cond_stage_model, key_map)
         loaded = comfy.lora.load_lora(lora, key_map)
 
-        block_vector = LoraLoaderBlockWeight.block_spec_parser(loaded, block_vector)
+        notes = []
+        block_vector = LoraLoaderBlockWeight.block_spec_parser(loaded, block_vector, notes)
 
         block_vector = block_vector.split(":")
         if len(block_vector) > 1:
@@ -430,6 +459,8 @@ class LoraLoaderBlockWeight:
         np.random.seed(seed % (2**31))
         populated_blocks = []
         block_values = None
+        values_given = []
+        block_count = 0
         ratios = []
         ratio = 1.0
         vector_i = 1
@@ -440,8 +471,12 @@ class LoraLoaderBlockWeight:
         muted_weights = []
 
         for k, v, k_unet_num, k_unet in (input_blocks + middle_blocks + output_blocks + double_blocks + single_blocks + layer_blocks):
+            if last_k_unet_num != k_unet_num:
+                block_count += 1
+
             if last_k_unet_num != k_unet_num and len(vector) > vector_i:
                 ratios = LoraLoaderBlockWeight.convert_vector_value(A, B, vector[vector_i].strip())
+                values_given.append(len(ratios))
                 ratio = ratios.pop(0)
 
                 if inverse:
@@ -496,6 +531,20 @@ class LoraLoaderBlockWeight:
                 block_weights[k] = v, populated_ratio
             else:
                 muted_weights.append(k)
+
+        if len(vector) - 1 > block_count:
+            notes.append(f"used {block_count + 1} of {len(vector)} entries: the LoRA has {block_count} blocks")
+        elif len(vector) == 1 and block_count > 0:
+            notes.append(f"no entry for the {block_count} blocks: they get 1")
+        elif len(vector) - 1 < block_count:
+            notes.append(f"the last entry weights {block_count - len(vector) + 1} more blocks: {len(vector)} entries for the base and {block_count} blocks")
+
+        too_many = [str(i + 2) for i, values in enumerate(populated_blocks) if values_given[i] > len(values)]
+        if too_many:
+            notes.append(f"more values than sub-blocks in entry {', '.join(too_many)}")
+
+        if notes:
+            warn_on_node('; '.join(notes))
 
         populated_vector = ','.join(map(str, populated_vector_list))
         return block_weights, muted_weights, populated_vector

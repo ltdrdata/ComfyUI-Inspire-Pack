@@ -1,4 +1,5 @@
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -181,6 +182,62 @@ def test_a_block_past_the_end_of_the_vector_adds_nothing_to_populated_vector(pac
     assert populated == ",".join(["1"] * 11 + ["0"])
 
 
+def marks(pack, tiny, vector):
+    from comfy_execution.utils import CurrentNodeContext
+    with CurrentNodeContext("prompt", "7"):
+        lbw(pack, tiny, vector)
+    return [data for event, data in pack.prompt_server.sent if event == "impact-node-warning"]
+
+
+@pytest.mark.parametrize("vector,text", [
+    (",".join(["1"] * 20), "used 17 of 20 entries: the LoRA has 16 blocks"),
+    (",".join(["1"] * 12), "the last entry weights 5 more blocks: 12 entries for the base and 16 blocks"),
+    ("1,0,1", "the last entry weights 14 more blocks: 3 entries for the base and 16 blocks"),
+    ("0.5", "no entry for the 16 blocks: they get 1"),
+    (",".join(["1", "0 1"] + ["1"] * 18), "used 17 of 20 entries: the LoRA has 16 blocks; more values than sub-blocks in entry 2"),
+    ("%default=0, in7=1, in5-9=1, in9-12=1, double=1, out=1", "the LoRA has no block for in7=1, in9-12=1, double=1"),
+    ("%default=0, out=-1, in=A, foo=1, in=1", "not read: out=-1, in=A, foo=1"),
+    ("%default=0, single3=1, out = 1", "the LoRA has no block for single3=1; not read: out = 1"),
+])
+def test_weights_that_do_not_fit_the_lora_are_named_in_the_log_and_on_the_running_node(pack, tiny, caplog, vector, text):
+    with caplog.at_level(logging.WARNING):
+        assert marks(pack, tiny, vector) == [{"node_id": "7", "text": text}]
+    assert f"[Inspire Pack] LoRA Block Weight: {text}\n" in caplog.text
+
+
+def test_an_entry_with_more_values_than_its_block_has_sub_blocks_is_named(pack, tiny_sub):
+    vector = ",".join(["1", "0 1 0.5 0.7", "1", "0 1"] + ["1"] * 13)
+    assert marks(pack, tiny_sub, vector) == [{"node_id": "7", "text": "more values than sub-blocks in entry 2, 4"}]
+
+
+@pytest.mark.parametrize("vector", [ONES, "SD-ALL", "SD-OUTALL:1,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1", "%default=0, base=1, out=1, in1-3=0.5, mid1=1, ",
+                                    ",".join(["1", "0 1", "0.5"] + ["1"] * 14), ",".join(["1", "0 1 0.5"] + ["1"] * 15)])
+def test_weights_that_fit_the_lora_leave_no_mark(pack, tiny_sub, caplog, vector):
+    with caplog.at_level(logging.WARNING):
+        assert marks(pack, tiny_sub, vector) == []
+    assert "LoRA Block Weight" not in caplog.text
+
+
+def test_a_lora_without_blocks_takes_the_base_alone(pack, tiny_sd3):
+    assert marks(pack, tiny_sd3, "0.5") == []
+    assert marks(pack, tiny_sd3, ",".join(["1"] * 17)) == [{"node_id": "7", "text": "used 1 of 17 entries: the LoRA has 0 blocks"}]
+
+
+def test_a_vector_and_named_weights_as_long_as_a_lora_of_few_blocks_run_without_a_mark(pack):
+    tiny = tiny_models(SD15_BLOCKS_IN_VECTOR_ORDER[:8] + [OUTSIDE])
+    for vector in ("1,0,0,0,0,0,0,0,1", "%default=0, base=1, out=1"):
+        from comfy_execution.utils import CurrentNodeContext
+        with CurrentNodeContext("prompt", "7"):
+            got, populated = lbw(pack, tiny, vector)
+        assert (populated, shares(got, tiny, SD15_BLOCKS_IN_VECTOR_ORDER[6:8]), pack.prompt_server.sent) == ("1,0,0,0,0,0,0,0,1", [0, 1], [])
+
+
+def test_outside_a_run_the_weights_that_do_not_fit_are_named_in_the_log_alone(pack, tiny, caplog):
+    with caplog.at_level(logging.WARNING):
+        lbw(pack, tiny, ",".join(["1"] * 20))
+    assert "used 17 of 20 entries" in caplog.text and pack.prompt_server.sent == []
+
+
 @pytest.mark.parametrize("vector,populated", [
     ("SD-INS", "1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0"),
     ("SD-OUTS:1,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1", "1,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1"),
@@ -192,7 +249,7 @@ def test_presets_and_block_specs_give_a_vector(pack, tiny, vector, populated):
     assert lbw(pack, tiny, vector)[1] == populated
 
 
-@pytest.mark.parametrize("vector", ["1,0,x,1,1,1,1,1,1,1,1,1,1,1,1,1,1", "1,0,1", "NO-SUCH-PRESET"])
+@pytest.mark.parametrize("vector", ["1,0,x,1,1,1,1,1,1,1,1,1,1,1,1,1,1", "1,0,x", "NO-SUCH-PRESET", ""])
 def test_a_vector_it_cannot_read_is_refused(pack, tiny, vector):
     with pytest.raises(ValueError, match="invalid block_vector"):
         lbw(pack, tiny, vector)
