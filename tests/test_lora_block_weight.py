@@ -218,9 +218,47 @@ def test_weights_that_fit_the_lora_leave_no_mark(pack, tiny_sub, caplog, vector)
     assert "LoRA Block Weight" not in caplog.text
 
 
-def test_a_lora_without_blocks_takes_the_base_alone(pack, tiny_sd3):
-    assert marks(pack, tiny_sd3, "0.5") == []
-    assert marks(pack, tiny_sd3, ",".join(["1"] * 17)) == [{"node_id": "7", "text": "used 1 of 17 entries: the LoRA has 0 blocks"}]
+def test_a_lora_without_blocks_takes_the_base_alone(pack):
+    tiny = tiny_models([OUTSIDE, "time_embed.0"])
+    assert marks(pack, tiny, "0.5") == []
+    assert marks(pack, tiny, ",".join(["1"] * 17)) == [{"node_id": "7", "text": "used 1 of 17 entries: the LoRA has 0 blocks"}]
+
+
+OTHER_STACKS = ["joint_blocks.0.x_block.attn.qkv", "joint_blocks.0.context_block.attn.qkv", "joint_blocks.1.x_block.attn.qkv", "single_layers.0.attn.w1"]
+OTHER_OUTSIDE = ["t_embedder.mlp.0", "final_layer.linear"]
+
+
+@pytest.fixture
+def tiny_other(pack):
+    return tiny_models(OTHER_STACKS + OTHER_OUTSIDE)
+
+
+@pytest.mark.parametrize("vector,populated,blocks,outside", [
+    ("0.5,0,1,0.25", "0.5,0,1,0.25", [0, 0, 1, 0.25], 0.5),
+    ("0.5,0 1,1,0.25", "0.5,0 1,1,0.25", [0, 1, 1, 0.25], 0.5),
+    ("%default=0, base=1, joint_blocks=1", "1,1,1,0", [1, 1, 1, 0], 1),
+    ("%default=0, joint_blocks2=0.5, single_layers=1", "0,0,0.5,1", [0, 0, 0.5, 1], 0),
+    ("%default=0.25, single_layers1-3=1", "0.25,0.25,0.25,1", [0.25, 0.25, 0.25, 1], 0.25),
+])
+def test_a_model_without_well_known_stacks_gets_a_block_for_each_block_of_the_stacks_it_holds(pack, tiny_other, vector, populated, blocks, outside):
+    got, shown = lbw(pack, tiny_other, vector)
+    assert (shown, shares(got, tiny_other, OTHER_STACKS), shares(got, tiny_other, OTHER_OUTSIDE)) == (populated, blocks, [outside, outside])
+
+
+def test_named_weights_take_the_well_known_names_and_the_names_of_the_model(pack, tiny_other, tiny):
+    assert marks(pack, tiny_other, "%default=0, double=1, joint_blocks3=1, layers=1") == [
+        {"node_id": "7", "text": "the LoRA has no block for double=1, joint_blocks3=1; not read: layers=1"}]
+    assert lbw(pack, tiny, "%default=0, input_blocks=1, out1=0.5, middle_block=0.25")[1] == "0,1,1,1,1,1,1,0.25,0.5,0,0,0,0,0,0,0,0"
+
+
+def test_lora_block_info_lists_the_stacks_of_a_model_without_well_known_stacks(pack, tiny_other, tmp_path, monkeypatch):
+    lora_name = saved_lora(pack, tiny_other.lora, tmp_path, monkeypatch)
+    pack.lora_block_weight.LoraBlockInfo().doit(tiny_other.model, tiny_other.clip, lora_name, "", "5")
+    ((_, data),) = pack.prompt_server.sent
+    text = data["data"]
+    assert "-------[joint_blocks] (2, Subs=3)-------\n joint_blocks.0: 2\n joint_blocks.1: 1\n" in text
+    assert "-------[single_layers] (1, Subs=1)-------\n single_layers.0: 1\n" in text
+    assert "[Base blocks] (3, Subs=3)" in text and " final_layer.linear.weight\n t_embedder.mlp.0.weight\n" in text
 
 
 def test_a_vector_and_named_weights_as_long_as_a_lora_of_few_blocks_run_without_a_mark(pack):
@@ -293,13 +331,13 @@ def test_make_and_apply_lbw_give_what_the_loader_gives(pack, tiny, lora_file):
 
 @pytest.mark.parametrize("base", ["1", "0.5", "0"])
 def test_an_sd3_lora_patches_its_context_weights_into_the_model_and_its_text_encoder_weights_into_the_clip(pack, tiny_sd3, tmp_path, monkeypatch, base):
-    vector = ",".join([base] + ["1"] * 11)
+    vector = f"{base},{base}"
     nodes = pack.lora_block_weight
     lora_name = saved_lora(pack, tiny_sd3.lora, tmp_path, monkeypatch)
     loaded, populated = lbw(pack, tiny_sd3, vector)
     lbw_model, _ = nodes.MakeLBW().doit(tiny_sd3.model, tiny_sd3.clip, lora_name, False, 0, 4.0, 1.0, "Preset", vector)
     applied = weights(*nodes.ApplyLBW.doit(tiny_sd3.model, tiny_sd3.clip, 0.8, 0.5, lbw_model))
-    assert populated == base
+    assert populated == vector
     ratio, unpatched = float(base), weights(tiny_sd3.model, tiny_sd3.clip)
     expected = comfy_lora(tiny_sd3, 0.8 * ratio, 0.5 * ratio)
     for got in (loaded, applied):
