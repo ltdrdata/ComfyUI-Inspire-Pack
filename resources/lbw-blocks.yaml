@@ -1,0 +1,60 @@
+# What LoRA Block Weight knows about the block structure of models. The pack reads this file once, when ComfyUI starts.
+# To teach it a model it reads wrong, put your lines in lbw-blocks.custom.yaml next to this file, as lbw-blocks.custom.yaml.example
+# shows, and restart ComfyUI. An update of the pack replaces this file and keeps yours.
+# A line that cannot be read is left out and named in the log when ComfyUI starts. It stops nothing: the other lines apply.
+#
+# A stack is a part of the model whose children are numbered blocks: double_blocks.0, double_blocks.1, ...
+# The body of a model is the stacks whose blocks a block vector and a % line weigh. Every other weight goes with the base, the first value.
+# The role of a stack in the body: in, mid and out for the blocks of a UNet, double for blocks with a text side and an image side,
+# single for the other blocks. LoRA Block Info shows the stacks the pack found for a LoRA and the IDs of their blocks.
+
+# Stacks older than this file. A model that has one of them has these stacks alone as its body, in this order,
+# so the block vectors and presets written for it keep their meaning. label is the start of a block ID (IN7), title is what LoRA Block Info shows.
+well_known:
+  input_blocks:  {role: in, label: IN, title: Input blocks}
+  middle_block:  {role: mid, label: MID, title: Middle blocks}
+  output_blocks: {role: out, label: OUT, title: Output blocks}
+  double_blocks: {role: double, label: DOUBLE, title: Double blocks(MMDiT)}
+  single_blocks: {role: single, label: SINGLE, title: Single blocks(DiT)}
+  layers:        {role: single, label: LAYER, title: Layers(DiT)}       # Z-Image, Lumina 2
+
+# A stack of any other model by its name (the whole name, or its last part): its role, or none for a stack outside the body. Read before the rules.
+stacks:
+  down_blocks: in        # the UNet of Stable Cascade
+  mid_block: mid
+  up_blocks: out
+
+# The rules for a stack that is not named above, in this order. A stack that no rule places is single.
+rules:
+  # a stack is a stack of blocks when a child of its blocks has one of these words in its name; any other stack stays with the base
+  block: [attn, attention, block, linear1]
+  # in the name of a stack outside the body: a refiner, an embedder, the text side of Krea 2 (txtfusion) and of Anima (llm_adapter),
+  # the picture encoder of HiDream-O1 (visual)
+  outside: [refiner, encoder, tokenizer, embed, pooler, adapter, txt, visual]
+  # in the last part of the name of a stack of double blocks, or of single blocks
+  double: [double, joint, dual]
+  single: [single]
+  # a stack whose blocks have a child with the first word and a child with the second word is double
+  two_streams:
+    - [img_, txt_]                  # FLUX
+    - [x_block, context_block]      # SD3
+    - [_x, _y]                      # Mochi
+    - [mlpX, mlpC]                  # AuraFlow
+
+# The words an element of a % line looks for in the names of the weights of a block, such as .cross in all.cross=0.5.
+# Any other element is itself the word. A word that starts with a dot is the start of a part of the name, one that ends with a dot the end of one.
+# text and image pick only in a double block: text the weights with a text word, image the others.
+elements:
+  text:
+    - txt                 # FLUX (txt_)
+    - context_block       # SD3
+    - add_                # Qwen-Image
+    - mlpC                # AuraFlow
+    - modC                # AuraFlow
+    - "_t."               # HiDream
+    - "_y."               # Mochi
+    - attn.w1             # AuraFlow
+    - ".instruct_"        # Boogu
+  self: [attn1, self_attn, self_attention]
+  cross: [attn2, cross_attn]
+  ff: ["ff.", ff_, ffn, mlp, feed_forward]

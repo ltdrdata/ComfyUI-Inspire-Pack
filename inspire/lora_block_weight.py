@@ -9,6 +9,7 @@ import numpy as np
 import nodes
 import re
 import json
+import yaml
 from comfy.cli_args import args
 from safetensors.torch import safe_open
 import ast
@@ -45,26 +46,57 @@ def load_lbw_preset(filename):
         return []
 
 
-# The names that block vectors, presets and LoRA Block Info have always had for the stacks of the UNet, of FLUX and of Z-Image: (role, label, title).
-WELL_KNOWN = {"input_blocks": ("in", "IN", "Input blocks"), "middle_block": ("mid", "MID", "Middle blocks"), "output_blocks": ("out", "OUT", "Output blocks"),
-              "double_blocks": ("double", "DOUBLE", "Double blocks(MMDiT)"), "single_blocks": ("single", "SINGLE", "Single blocks(DiT)"),
-              "layers": ("single", "LAYER", "Layers(DiT)")}
+ROLES = ("in", "mid", "out", "double", "single")
 
-# The stacks of a UNet in a model without well-known stacks, such as Stable Cascade.
-UNET_STACKS = {"down_blocks": "in", "mid_block": "mid", "up_blocks": "out"}
 
-# Words in the names of the children of a block that has a text side and an image side: FLUX, SD3, Mochi, AuraFlow.
-TWO_STREAMS = [("img_", "txt_"), ("x_block", "context_block"), ("_x", "_y"), ("mlpX", "mlpC")]
+def load_lbw_blocks(folder):
+    def words(value):
+        return isinstance(value, list) and all(isinstance(word, str) for word in value)
 
-ROLES = {"in": ("in",), "mid": ("mid",), "out": ("out",), "double": ("double",), "single": ("single",), "layer": ("single",),
-         "all": ("in", "mid", "out", "double", "single"),
-         "IN": ("in",), "MID": ("mid",), "OUT": ("out",), "DOUBLE": ("double",), "SINGLE": ("single",), "LAYER": ("single",)}
+    word_rules = ("block", "outside", "double", "single")
+    expected = {"well_known": ("{role: in, mid, out, double or single, label: ..., title: ...}",
+                               lambda key, value: isinstance(value, dict) and value.get("role") in ROLES and all(isinstance(value.get(k), str) for k in ("label", "title"))),
+                "stacks": ("in, mid, out, double, single or none", lambda key, value: value in ROLES + ("none",)),
+                "rules": ("a list of words for block, outside, double or single, or a list of pairs of words for two_streams",
+                          lambda key, value: key in word_rules and words(value)
+                          or key == "two_streams" and isinstance(value, list) and all(words(pair) and len(pair) == 2 for pair in value)),
+                "elements": ("a list of words", lambda key, value: words(value))}
 
-# The words that an element of a % line looks for in the names of the weights of a block. Any other element is itself the word.
-# text is the text side of FLUX (txt_), SD3 (context_block), Qwen-Image (add_), AuraFlow (C, w1), HiDream (_t), Mochi (_y) and Boogu (instruct_).
-# A word that starts with a dot is the start of a part of the name.
-ELEMENTS = {"text": ("txt", "context_block", "add_", "mlpC", "modC", "_t.", "_y.", "attn.w1", ".instruct_"), "self": ("attn1", "self_attn", "self_attention"), "cross": ("attn2", "cross_attn"),
-            "ff": ("ff.", "ff_", "ffn", "mlp", "feed_forward")}
+    def read(path):
+        try:
+            with open(path, "rb") as file:
+                data = yaml.safe_load(file) or {}
+        except (OSError, yaml.YAMLError) as error:
+            logging.warning(f"[Inspire Pack] LoRA Block Weight: {path} is not read: {' '.join(str(error).split())}")
+            return {}
+        if not isinstance(data, dict):
+            logging.warning(f"[Inspire Pack] LoRA Block Weight: {path} is not read: it holds the mappings {', '.join(expected)}")
+            return {}
+        read_entries = {}
+        for section, entries in data.items():
+            if section not in expected or not isinstance(entries or {}, dict):
+                logging.warning(f"[Inspire Pack] LoRA Block Weight: {path}: {section} is left out: the file holds the mappings {', '.join(expected)}")
+                continue
+            want, fits = expected[section]
+            read_entries[section] = {}
+            for key, value in (entries or {}).items():
+                if fits(key, value):
+                    read_entries[section][key] = value
+                else:
+                    logging.warning(f"[Inspire Pack] LoRA Block Weight: {path}: {section}: {key} is left out: {value!r} is not {want}")
+        return read_entries
+
+    merged = {section: {} for section in expected}
+    merged["rules"] = {rule: [] for rule in word_rules + ("two_streams",)}
+    custom = os.path.join(folder, "lbw-blocks.custom.yaml")
+    for path in [os.path.join(folder, "lbw-blocks.yaml")] + [custom] * os.path.exists(custom):
+        for section, entries in read(path).items():
+            for key, value in entries.items():
+                merged[section][key] = merged[section][key] + value if isinstance(value, list) and key in merged[section] else value
+    return merged
+
+
+LBW_BLOCKS = load_lbw_blocks(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "resources")))
 
 TARGET = re.compile(r"(?P<name>[a-z]+|[A-Z]+)(?:(?P<first>\d+)(?:-(?P<last>\d+))?(?:of(?P<parts>[1-9]\d*))?)?(?:\.(?P<element>.+))?")
 COMMA_OUTSIDE_BRACKETS = re.compile(r",(?![^\[]*\])")
@@ -88,7 +120,7 @@ def block_of(key):
         if pieces[i].isdigit():
             stack = ".".join(pieces[1:i])
             holds_modules = any(not piece.isdigit() for piece in pieces[i + 1:-1])
-            if stack in WELL_KNOWN or holds_modules:
+            if stack in LBW_BLOCKS["well_known"] or holds_modules:
                 return stack, int(pieces[i])
             return None
     return None
@@ -96,17 +128,19 @@ def block_of(key):
 
 def role_of(stack, children):
     last = stack.split(".")[-1]
-    if last in UNET_STACKS:
-        return UNET_STACKS[last]
-    if not any(word in child for child in children for word in ("attn", "attention", "block", "linear1")):
+    stacks, rules = LBW_BLOCKS["stacks"], LBW_BLOCKS["rules"]
+    for name in (stack, last):
+        if name in stacks:
+            return None if stacks[name] == "none" else stacks[name]
+    if not any(word in child for child in children for word in rules["block"]):
         return None
-    if any(word in stack for word in ("refiner", "encoder", "tokenizer", "embed", "pooler", "adapter", "txt", "visual")):
+    if any(word in stack for word in rules["outside"]):
         return None
-    if any(word in last for word in ("double", "joint", "dual")):
+    if any(word in last for word in rules["double"]):
         return "double"
-    if "single" in last:
+    if any(word in last for word in rules["single"]):
         return "single"
-    if any(any(a in child for child in children) and any(b in child for child in children) for a, b in TWO_STREAMS):
+    if any(any(a in child for child in children) and any(b in child for child in children) for a, b in rules["two_streams"]):
         return "double"
     return "single"
 
@@ -119,7 +153,7 @@ def block_stacks(keys):
             stack, number = block
             counts[stack] = max(counts.get(stack, 0), number + 1)
             children.setdefault(stack, set()).add(name_in_block(key, stack).split(".")[0])
-    well_known = [(stack, WELL_KNOWN[stack][0], counts[stack]) for stack in WELL_KNOWN if stack in counts]
+    well_known = [(stack, known["role"], counts[stack]) for stack, known in LBW_BLOCKS["well_known"].items() if stack in counts]
     if well_known:
         return well_known
     return [(stack, role, counts[stack]) for stack in counts if (role := role_of(stack, children[stack])) is not None]
@@ -136,15 +170,16 @@ def stack_starts(layout, roles):
 
 def block_id(layout, stack, number):
     role = next(role for name, role, _ in layout if name == stack)
-    label = WELL_KNOWN[stack][1] if stack in WELL_KNOWN else role.upper()
+    label = LBW_BLOCKS["well_known"][stack]["label"] if stack in LBW_BLOCKS["well_known"] else role.upper()
     return f"{label}{stack_starts(layout, (role,))[0][stack] + number}"
 
 
 def picks_weight(element, role, name):
     dotted = "." + name
+    elements = LBW_BLOCKS["elements"]
     if element == "image":
-        return role == "double" and not any(word in dotted for word in ELEMENTS["text"])
-    return (element != "text" or role == "double") and any(word in dotted for word in ELEMENTS.get(element, (element,)))
+        return role == "double" and not any(word in dotted for word in elements.get("text", ()))
+    return (element != "text" or role == "double") and any(word in dotted for word in elements.get(element, (element,)))
 
 
 def sort_blocks(model, loaded):
@@ -365,6 +400,8 @@ class LoraLoaderBlockWeight:
                 given[target] = str(float(value))
 
         roles = {stack: role for stack, role, _ in layout}
+        picks = {"all": ROLES, **{name: (role,) for role in ROLES for name in (role, role.upper())},
+                 **{name: (known["role"],) for known in LBW_BLOCKS["well_known"].values() for name in (known["label"], known["label"].lower())}}
         names = [[name_in_block(key[0] if isinstance(key, tuple) else key, stack) for key, _ in patches] for (stack, _), patches in blocks]
         values = [[given.get("default", "1")] * len(patches) for _, patches in blocks]
         preset_base = None
@@ -392,14 +429,14 @@ class LoraLoaderBlockWeight:
             match = TARGET.fullmatch(target)
             bracket = re.fullmatch(r"(~?)\[(.*)\]", value)
             entries = [[value]] if bracket is None else [entry.split() for entry in bracket[2].split(",")]
-            if match is None or match["name"] not in ROLES or not all(entry and all(NUMBER.fullmatch(v) for v in entry) for entry in entries):
+            if match is None or match["name"] not in picks or not all(entry and all(NUMBER.fullmatch(v) for v in entry) for entry in entries):
                 not_read.append(item)
                 continue
             entries = [[str(float(v)) for v in entry] for entry in entries]
             stretched = bracket is not None and bracket[1] == "~"
 
             name, first, last, parts, element = match.groups()
-            start, total = stack_starts(layout, ROLES[name])
+            start, total = stack_starts(layout, picks[name])
             mine = [(i, start[stack] + number) for i, ((stack, number), _) in enumerate(blocks) if stack in start]
             nth_of_lora = first is not None and parts is None and name.islower()
             if nth_of_lora:
@@ -1019,7 +1056,7 @@ class LoraBlockInfo:
 
         for stack in dict.fromkeys(stack for (stack, _), _ in blocks):
             found = [(number, patches) for (name, number), patches in blocks if name == stack]
-            title = WELL_KNOWN[stack][2] if stack in WELL_KNOWN else stack
+            title = LBW_BLOCKS["well_known"][stack]["title"] if stack in LBW_BLOCKS["well_known"] else stack
             text += f"\n-------[{title}] ({len(found)}, Subs={sum(len(patches) for _, patches in found)})-------\n"
             for number, patches in found:
                 text += f" {block_id(layout, stack, number)}: {len(patches)}\n"
