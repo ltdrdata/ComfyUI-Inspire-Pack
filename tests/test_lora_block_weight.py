@@ -185,25 +185,108 @@ def test_a_block_past_the_end_of_the_vector_adds_nothing_to_populated_vector(pac
     assert populated == ",".join(["1"] * 11 + ["0"])
 
 
-def notes(pack, tiny, vector, caplog):
-    """What the log says does not fit, for one run of the loader."""
-    caplog.clear()
-    with caplog.at_level(logging.WARNING):
+def warnings(pack, tiny, vector):
+    from comfy_execution.utils import CurrentNodeContext
+    pack.prompt_server.sent.clear()
+    with CurrentNodeContext("prompt", "7"):
         lbw(pack, tiny, vector)
-    line = "[Inspire Pack] LoRA Block Weight: "
-    return [record.getMessage()[len(line):] for record in caplog.records if record.getMessage().startswith(line)]
+    return [data for event, data in pack.prompt_server.sent if event == "inspire-lbw-warning"]
+
+
+def marks(pack, tiny, vector):
+    return [{"node_id": data["node_id"], "text": "; ".join(note["short"] for note in data["notes"])} for data in warnings(pack, tiny, vector)]
+
+
+def whys(pack, tiny, vector):
+    (data,) = warnings(pack, tiny, vector)
+    return {note["short"]: note["why"] for note in data["notes"]}
+
+
+def test_a_note_on_a_name_the_model_has_no_block_for_is_given_without_the_descriptions_of_the_spec_file(pack, tiny, monkeypatch):
+    monkeypatch.setattr(pack.lora_block_weight, "LBW_BLOCKS", {**pack.lora_block_weight.LBW_BLOCKS, "roles": {}})
+    (why,) = whys(pack, tiny, "%double=1").values()
+    assert "double stands for the double blocks, and this model has none" in why and "Here use in, mid or out" in why
+
+
+@pytest.mark.parametrize("vector,text", [
+    (",".join(["1"] * 20), "used 17 of 20 entries: the LoRA has 16 blocks"),
+    (",".join(["1"] * 12), "the last entry weights 5 more blocks: 12 entries for the base and 16 blocks"),
+    ("1,0,1", "the last entry weights 14 more blocks: 3 entries for the base and 16 blocks"),
+    ("0.5", "no entry for the 16 blocks: they get 1"),
+    (",".join(["1", "0 1"] + ["1"] * 18), "used 17 of 20 entries: the LoRA has 16 blocks; more values than sub-blocks in entry 2"),
+    ("%default=0, in7=1, in5-9=1, in9-12=1, double=1, out=1", "the LoRA has no block for in7=1, in9-12=1, double=1"),
+    ("%default=0, out=-1, in=A, foo=1, in=1", "not read: out=-1, in=A, foo=1"),
+    ("%default=0, single3=1, out = 1", "the LoRA has no block for single3=1; not read: out = 1"),
+])
+def test_weights_that_do_not_fit_the_lora_are_named_in_the_log_and_on_the_running_node(pack, tiny, caplog, vector, text):
+    with caplog.at_level(logging.WARNING):
+        assert marks(pack, tiny, vector) == [{"node_id": "7", "text": text}]
+    assert f"[Inspire Pack] LoRA Block Weight: {text}\n" in caplog.text
+
+
+def test_an_entry_with_more_values_than_its_block_has_sub_blocks_is_named(pack, tiny_sub):
+    vector = ",".join(["1", "0 1 0.5 0.7", "1", "0 1"] + ["1"] * 13)
+    assert marks(pack, tiny_sub, vector) == [{"node_id": "7", "text": "more values than sub-blocks in entry 2, 4"}]
+    first, second = whys(pack, tiny_sub, vector)["more values than sub-blocks in entry 2, 4"].splitlines()
+    assert all(fact in first for fact in ("entry 2:", "4 values", "IN1", "3 sub-blocks")), first
+    assert all(fact in second for fact in ("entry 4:", "2 values", "IN4", "1 sub-block;")), second
+
+
+@pytest.mark.parametrize("vector,facts", [
+    (",".join(["1"] * 20), ["20 entries", "this LoRA has 16 blocks", "used the first 17", "left out 18 to 20."]),
+    (",".join(["1"] * 18), ["18 entries", "left out 18."]),
+    ("0.5", ["16 blocks", "base entry alone", "each gets 1"]),
+    (",".join(["1"] * 12), ["12 entries", "this LoRA has 16 blocks", "weights OUT6", "the 5 blocks after it: OUT7 to OUT11"]),
+])
+def test_the_why_of_a_vector_that_does_not_fit_names_its_entries_and_the_blocks_of_the_lora(pack, tiny, vector, facts):
+    (why,) = whys(pack, tiny, vector).values()
+    assert all(fact in why for fact in facts), why
+
+
+@pytest.fixture
+def tiny_no_mid(pack):
+    return tiny_models(SD15_BLOCKS_IN_VECTOR_ORDER + [OUTSIDE], SD15_BLOCKS_IN_VECTOR_ORDER[:6] + SD15_BLOCKS_IN_VECTOR_ORDER[7:] + [OUTSIDE])
+
+
+def test_the_warning_has_the_blocks_of_the_lora_by_the_stacks_of_the_model(pack, tiny_no_mid):
+    from comfy_execution.utils import CurrentNodeContext
+    with CurrentNodeContext("prompt", "7"):
+        _, populated = lbw(pack, tiny_no_mid, "0.5,0,1,1,1,1,1,0.25")
+    ((_, data),) = pack.prompt_server.sent
+
+    def block(id, entry, value):
+        return {"id": id, "entry": entry, "weights": 1, "value": value}
+    assert populated == "0.5,0,1,1,1,1,1,0.25"
+    assert data["lora"] == {"stacks": [
+        {"title": "Input blocks", "role": "in", "model_blocks": 9, "blocks": [block("IN1", 2, "0")] + [block(id, entry, "1") for entry, id in enumerate(["IN2", "IN4", "IN5", "IN7", "IN8"], 3)]},
+        {"title": "Middle blocks", "role": "mid", "model_blocks": 2, "blocks": []},
+        {"title": "Output blocks", "role": "out", "model_blocks": 12, "blocks": [block("OUT3", 8, "0.25")] + [block(f"OUT{n}", None, "0.25") for n in range(4, 12)]}],
+        "base": {"weights": 2, "value": "0.5"}}
+
+
+def test_the_blocks_in_the_warning_show_the_values_of_sub_blocks_as_populated_vector_does(pack, tiny_sub):
+    from comfy_execution.utils import CurrentNodeContext
+    with CurrentNodeContext("prompt", "7"):
+        _, populated = lbw(pack, tiny_sub, "1,0 1,0.5", inverse=True)
+    ((_, data),) = pack.prompt_server.sent
+    assert populated == "0,1 0 0,0.5"
+    assert data["lora"]["stacks"][0]["blocks"][:3] == [{"id": "IN1", "entry": 2, "weights": 3, "value": "1 0 0"}, {"id": "IN2", "entry": 3, "weights": 1, "value": "0.5"},
+                                                       {"id": "IN4", "entry": None, "weights": 1, "value": "0.5"}]
+    assert data["lora"]["base"] == {"weights": 2, "value": "0"}
 
 
 @pytest.mark.parametrize("vector", [ONES, "SD-ALL", "SD-OUTALL:1,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1", "%default=0, base=1, out=1, in1-3=0.5, mid1=1, ",
                                     ",".join(["1", "0 1", "0.5"] + ["1"] * 14), ",".join(["1", "0 1 0.5"] + ["1"] * 15)])
-def test_weights_that_fit_the_lora_leave_no_line_in_the_log(pack, tiny_sub, caplog, vector):
-    assert notes(pack, tiny_sub, vector, caplog) == []
+def test_weights_that_fit_the_lora_leave_no_mark(pack, tiny_sub, caplog, vector):
+    with caplog.at_level(logging.WARNING):
+        assert marks(pack, tiny_sub, vector) == []
+    assert "LoRA Block Weight" not in caplog.text
 
 
-def test_a_lora_without_blocks_takes_the_base_alone(pack, caplog):
+def test_a_lora_without_blocks_takes_the_base_alone(pack):
     tiny = tiny_models([OUTSIDE, "time_embed.0"])
-    assert notes(pack, tiny, "0.5", caplog) == []
-    assert lbw(pack, tiny, ",".join(["1"] * 17))[1] == "1"
+    assert marks(pack, tiny, "0.5") == []
+    assert marks(pack, tiny, ",".join(["1"] * 17)) == [{"node_id": "7", "text": "used 1 of 17 entries: the LoRA has 0 blocks"}]
 
 
 OTHER_STACKS = ["joint_blocks.0.x_block.attn.qkv", "joint_blocks.0.context_block.attn.qkv", "joint_blocks.1.x_block.attn.qkv", "single_layers.0.attn.w1"]
@@ -229,8 +312,8 @@ def test_a_model_without_well_known_stacks_gets_a_block_for_each_block_of_the_st
     assert (shown, shares(got, tiny_other, OTHER_STACKS), shares(got, tiny_other, OTHER_OUTSIDE)) == (populated, blocks, [outside, outside])
 
 
-def test_named_weights_take_roles_and_not_the_names_of_the_stacks_in_the_model(pack, tiny_other, tiny, caplog):
-    assert notes(pack, tiny_other, "%default=0, double=1, joint_blocks3=1, layers=1", caplog) == ["not read: joint_blocks3=1, layers=1"]
+def test_named_weights_take_roles_and_not_the_names_of_the_stacks_in_the_model(pack, tiny_other, tiny):
+    assert marks(pack, tiny_other, "%default=0, double=1, joint_blocks3=1, layers=1") == [{"node_id": "7", "text": "not read: joint_blocks3=1, layers=1"}]
     assert lbw(pack, tiny, "%default=0, input_blocks=1, out1=0.5, middle_block=0.25")[1] == "0,0,0,0,0,0,0,0,0.5,0,0,0,0,0,0,0,0"
 
 
@@ -251,6 +334,12 @@ def test_a_vector_and_named_weights_as_long_as_a_lora_of_few_blocks_run_without_
         with CurrentNodeContext("prompt", "7"):
             got, populated = lbw(pack, tiny, vector)
         assert (populated, shares(got, tiny, SD15_BLOCKS_IN_VECTOR_ORDER[6:8]), pack.prompt_server.sent) == ("1,0,0,0,0,0,0,0,1", [0, 1], [])
+
+
+def test_outside_a_run_the_weights_that_do_not_fit_are_named_in_the_log_alone(pack, tiny, caplog):
+    with caplog.at_level(logging.WARNING):
+        lbw(pack, tiny, ",".join(["1"] * 20))
+    assert "used 17 of 20 entries" in caplog.text and pack.prompt_server.sent == []
 
 
 @pytest.mark.parametrize("vector,populated", [
@@ -886,7 +975,40 @@ def test_a_value_goes_to_the_picked_blocks_in_turn_stretched_or_to_the_picked_we
     ("%ALL=1, all=-1, in=~1, out=[1,A], double1of0=1, single=[], NO-SUCH-PRESET, default=x", "not read: ALL=1, all=-1, in=~1, out=[1,A], double1of0=1, single=[], NO-SUCH-PRESET, default=x"),
 ])
 def test_named_weights_that_do_not_fit_are_named_and_the_rest_apply(pack, tiny_flux, caplog, spec, text):
-    assert notes(pack, tiny_flux, spec, caplog) == [text]
+    with caplog.at_level(logging.WARNING):
+        assert marks(pack, tiny_flux, spec) == [{"node_id": "7", "text": text}]
+
+
+@pytest.mark.parametrize("model,spec,short,facts", [
+    ("tiny_flux", "%in=1", "the LoRA has no block for in=1", ["input blocks of a UNet", "its body is 4 double and 8 single blocks", "use double or single, or all"]),
+    ("tiny_flux", "%OUT3=1", "the LoRA has no block for OUT3=1", ["output blocks of a UNet", "4 double and 8 single blocks", "use DOUBLE or SINGLE, or all"]),
+    ("tiny", "%double=1", "the LoRA has no block for double=1", ["two-stream blocks", "FLUX", "its body is 9 in, 2 mid and 12 out blocks", "use in, mid or out, or all"]),
+    ("tiny_wan", "%layer=1, IN3=1", "the LoRA has no block for IN3=1", ["input blocks of a UNet", "its body is 6 single blocks", "use SINGLE, or all"]),
+    ("tiny_no_mid", "%mid=1", "the LoRA has no block for mid=1", ["the model has 2 mid blocks, MID0 to MID1", "this LoRA changes none of them"]),
+    ("tiny", "%in7=1", "the LoRA has no block for in7=1", ["this LoRA changes 6 in blocks, IN1, IN2, IN4, IN5, IN7, IN8", "from 1 to 6"]),
+    ("tiny_full", "%IN3=1", "the LoRA has no block for IN3=1", ["this LoRA changes IN1, IN2, IN4, IN5, IN7, IN8", "none in IN3."]),
+    ("tiny_full", "%IN9-11=1", "the LoRA has no block for IN9-11=1", ["none in IN9 to IN11"]),
+    ("tiny_full", "%IN15=1", "the LoRA has no block for IN15=1", ["IN15 is past", "IN0 to IN11"]),
+    ("tiny_full", "%in1of12=1", "the LoRA has no block for in1of12=1", ["none in IN0."]),
+    ("tiny_flux", "%all.cross=0.5", "no weight for .cross in all", ["attn2, cross_attn", "DOUBLE0", "img_attn.qkv.weight, txt_attn.qkv.weight, img_mlp.0.weight, txt_mlp.0.weight"]),
+    ("tiny_flux", "%single.text=0", "no weight for .text in single", [".text needs a two-stream block", "single blocks"]),
+    ("tiny_flux", "%double=[1,1,1,1,1]", "used 4 of 5 entries of double", ["4 blocks", "5 entries", "left out 5."]),
+    ("tiny_flux", "%SD-OUTALL", "used 13 of 17 entries of SD-OUTALL", ["17 entries", "this LoRA has 12 blocks", "left out 14 to 17."]),
+    ("tiny_flux", "%DOUBLE0=[0 1 0.5 0.7 0.9]", "more values than sub-blocks in DOUBLE0", ["DOUBLE0: 4 sub-blocks", "5 values"]),
+    ("tiny_flux", "%double.img=[0 1 0.5]", "more values than sub-blocks in DOUBLE0, DOUBLE1, DOUBLE2, DOUBLE3", ["DOUBLE3: 2 sub-blocks that .img picks", "3 values"]),
+    ("tiny_flux", "%ALL=1", "not read: ALL=1", ["'ALL' is none of the names", "all, in, IN, mid, MID, out, OUT, double, DOUBLE, single, SINGLE, LAYER, layer, default or base"]),
+    ("tiny_flux", "%all=-1, out=[1,A]", "not read: all=-1, out=[1,A]", ["'-1' is not a number", "'[1,A]' is not a number"]),
+    ("tiny_flux", "%NO-SUCH-PRESET, default=x", "not read: NO-SUCH-PRESET, default=x", ["not the name of a preset", "default takes a number"]),
+])
+def test_the_why_of_a_named_weight_that_does_not_fit_says_what_the_model_and_the_lora_have(pack, request, model, spec, short, facts):
+    why = whys(pack, request.getfixturevalue(model), spec)[short]
+    assert all(fact in why for fact in facts), why
+
+
+def test_the_why_of_items_that_do_not_fit_has_a_line_for_each_item(pack, tiny):
+    found = whys(pack, tiny, "%default=0, in7=1, double=1, foo=1")
+    assert [line.partition(": ")[0] for line in found["the LoRA has no block for in7=1, double=1"].splitlines()] == ["in7=1", "double=1", "The node applied the other items."]
+    assert found["not read: foo=1"].splitlines()[0].startswith("foo=1: 'foo' is none of the names")
 
 
 WAN_BLOCK = ["self_attn.q", "cross_attn.q", "ffn.0"]
@@ -1059,12 +1181,14 @@ def test_the_presets_of_named_weights_say_the_same_on_every_model(pack, tiny_ful
     assert lbw(pack, tiny_flux, name)[1] == ",".join(["1"] + ["1" if n in flux_on else "0" for n in range(12)])
 
 
-def test_a_preset_that_leads_back_to_itself_is_named(pack, tiny_full, monkeypatch, caplog):
+def test_a_preset_that_leads_back_to_itself_is_named(pack, tiny_full, monkeypatch):
     nodes = pack.lora_block_weight
     shipped = nodes.load_preset_dict()
-    monkeypatch.setattr(nodes, "load_preset_dict", lambda: {**shipped, "LOOP-A": "%default=0, LOOP-B, out=1", "LOOP-B": "%LOOP-A, MID=1"})
-    assert notes(pack, tiny_full, "LOOP-A", caplog) == ["the preset LOOP-B leads back to itself"]
+    monkeypatch.setattr(nodes, "load_preset_dict", lambda: {**shipped, "LOOP-A": "%default=0, LOOP-B, out=1", "LOOP-B": "%LOOP-A, MID=1", "BAD": "1,0,x"})
+    assert marks(pack, tiny_full, "LOOP-A") == [{"node_id": "7", "text": "the preset LOOP-B leads back to itself"}]
+    assert "LOOP-B uses LOOP-A, LOOP-A uses LOOP-B." in whys(pack, tiny_full, "LOOP-A")["the preset LOOP-B leads back to itself"]
     assert lbw(pack, tiny_full, "%LOOP-B")[1] == sd15("0", "0", {"MID1": "1", **OUTS})
+    assert whys(pack, tiny_full, "%BAD, out=1")["not read: BAD"].startswith("BAD: the preset is not a block vector: 1,0,x")
 
 
 @pytest.mark.parametrize("vector", [",".join(["1", "0 1 0.5"] + ["1"] * 15), "%IN1=[0 1 0.5]"])
