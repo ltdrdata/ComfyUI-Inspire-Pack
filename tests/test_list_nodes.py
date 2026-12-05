@@ -26,11 +26,24 @@ def test_random_generator_for_list_draws_from_the_seed(pack):
     node = pack.prompt_support.RandomGeneratorForList()
 
     def values(seed):
-        pack.prompt_support.list_counter_map.clear()
+        pack.prompt_support.counts_of_running_prompt.clear()
         return [node.doit("signal", seed, "1")[1] for _ in range(3)]
 
     assert values(1234) == values(1234)
     assert values(4321) != values(1234)
+
+
+class NoItems:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {}}
+
+    RETURN_TYPES = ("ITEM_LIST",)
+    FUNCTION = "make"
+    CATEGORY = "unit"
+
+    def make(self):
+        return ([],)
 
 
 def pictures(folder):
@@ -71,6 +84,25 @@ def test_foreach_list_with_initial_input_runs_once_for_every_item(pack, comfyui,
     pictures(tmp_path)
     comfyui.execute(loop(tmp_path, initial=0xFFFFFF), ["6"])
     assert colors(pack.backend_support.cache["unit loop"][1][1]) == [(255, 255, 255)] + COLORS
+
+
+def test_foreach_list_of_one_item_without_initial_input_gives_that_item_and_runs_nothing_inside(pack, comfyui, tmp_path):
+    Image.new("RGB", (8, 8), COLORS[0]).save(tmp_path / "unit-0.png")
+    prompt = loop(tmp_path)
+    prompt["9"] = {"class_type": "PreviewImage", "inputs": {"images": ["3", 2]}}
+    comfyui.execute(prompt, ["6", "9"])
+    assert colors(pack.backend_support.cache["unit loop"][1][1]) == COLORS[:1]
+    assert [event for event, _ in pack.prompt_server.sent if event == "inspire/update_status"] == []
+
+
+def test_foreach_list_without_items_gives_its_initial_input(pack, comfyui, monkeypatch):
+    import nodes
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "UnitNoItems", NoItems)
+    prompt = loop("unused", initial=0xFFFFFF)
+    del prompt["1"]
+    prompt["2"] = {"class_type": "UnitNoItems", "inputs": {}}
+    comfyui.execute(prompt, ["6"])
+    assert colors(pack.backend_support.cache["unit loop"][1][1]) == [(255, 255, 255)]
 
 
 def test_drop_items_ends_the_loop_after_the_current_item(pack, comfyui, tmp_path):

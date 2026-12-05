@@ -1,6 +1,6 @@
 import logging
 
-from comfy_execution.graph_utils import GraphBuilder, is_link
+from comfy_execution.graph_utils import ExecutionBlocker, GraphBuilder, is_link
 from .libs.utils import any_typ
 from .libs.common import update_node_status, ListWrapper, Passthrough
 
@@ -80,6 +80,11 @@ class WorklistToItemList:
 # Loop nodes are implemented based on BadCafeCode's reference loop implementation
 # https://github.com/BadCafeCode/execution-inversion-demo-comfyui/blob/main/flow_control.py
 
+class NothingToIterate:
+    def __init__(self, result):
+        self.result = result
+
+
 class ForeachListBegin:
     NOT_IDEMPOTENT = True
 
@@ -115,12 +120,11 @@ class ForeachListBegin:
             initial_input = item_list[0]
             item_list = item_list[1:]
 
-        if len(item_list) > 0:
-            next_list = ListWrapper(item_list[1:])
-            next_item = item_list[0]
-        else:
-            next_list = ListWrapper([])
-            next_item = None
+        if len(item_list) == 0:
+            return "stub", ListWrapper([], NothingToIterate(initial_input)), ExecutionBlocker(None), ExecutionBlocker(None)
+
+        next_list = ListWrapper(item_list[1:])
+        next_item = item_list[0]
 
         if next_list.aux is None:
             next_list.aux = len(item_list), None
@@ -134,7 +138,7 @@ class ForeachListEnd:
         return {"required": {
                         "flow_control": ("FOREACH_LIST_CONTROL", {"rawLink": True, "tooltip": "Directly connect the output of ForeachListBegin, the starting node of the iteration."}),
                         "remained_list": ("ITEM_LIST", {"tooltip":"Directly connect the output of ForeachListBegin, the starting node of the iteration."}),
-                        "intermediate_output": (any_typ, {"tooltip":"Connect the intermediate outputs processed within the iteration here."}),
+                        "intermediate_output": (any_typ, {"lazy": True, "tooltip":"Connect the intermediate outputs processed within the iteration here."}),
                      },
                 "hidden": {
                     "dynprompt": "DYNPROMPT",
@@ -172,7 +176,17 @@ class ForeachListEnd:
                 contained[child_id] = True
                 self.collect_contained(child_id, upstream, contained)
 
+    @staticmethod
+    def nothing_to_iterate(remained_list):
+        return isinstance(getattr(remained_list, "aux", None), NothingToIterate)
+
+    def check_lazy_status(self, flow_control, remained_list, intermediate_output, dynprompt, unique_id):
+        return [] if self.nothing_to_iterate(remained_list) else ["intermediate_output"]
+
     def doit(self, flow_control, remained_list, intermediate_output, dynprompt, unique_id):
+        if self.nothing_to_iterate(remained_list):
+            return (remained_list.aux.result,)
+
         if hasattr(remained_list, "aux"):
             if remained_list.aux[1] is None:
                 remained_list.aux = (remained_list.aux[0], unique_id)
