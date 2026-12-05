@@ -56,7 +56,7 @@ node --test tests/*.test.mjs
 | `lbw_warning.test.mjs` | The mark of LoRA Block Weight: a bubble with a short text and Details over the node, placed from the transform of the canvas; Details shows the file, the notes and the blocks of the LoRA; a new run takes the bubble away, a cached rerun shows it again, a node that runs again forgets it, the close button; a node in a subgraph shows while its graph is shown |
 | `inspire_flex.test.mjs` | The outputs the batch splitters grow and the inputs and multipliers of Concat Conditionings with Multiplier, also when a load or a paste links its inputs and brings back its multipliers |
 | `common.test.mjs` | The feedback of the server reaches the widget and the output it names |
-| `image_util.test.mjs` | Load Image (Inspire) keeps the picture of a loaded workflow or of a Clipspace paste when the page shows the file named in `image`, and takes the file of a pick, an upload or a MaskEditor save |
+| `image_util.test.mjs` | Load Image (Inspire) keeps the picture of a loaded workflow or of a Clipspace paste when the page shows the file named in `image`, and takes the file of a pick, an upload or a MaskEditor save; the copy is the one that keeps the colors of transparent pixels, and the copy of a 2D canvas where the page cannot make it |
 | `regional.test.mjs` | The numbered inputs of Apply Regional IPAdapters and Apply Regional Adapters: a free input after each linked entry, an unlinked entry goes away, unlinking the pipe, the model or a prompt keeps its input |
 | `inspire_backend.test.mjs` | The Remove Key button of Show Cached Info asks the server for the key its box holds, with the characters of the key encoded |
 
@@ -67,7 +67,7 @@ in use. `python -m pytest` leaves them out unless they are named:
 
 ```bash
 cd tests
-INSPIRE_E2E_BASE_URL=http://127.0.0.1:18188 INSPIRE_E2E_ARTIFACTS=/tmp/inspire-e2e python -m pytest test_e2e_widget_catalog.py test_e2e_ui.py test_e2e_cache_bridge.py
+INSPIRE_E2E_BASE_URL=http://127.0.0.1:18188 INSPIRE_E2E_ARTIFACTS=/tmp/inspire-e2e python -m pytest test_e2e_widget_catalog.py test_e2e_ui.py test_e2e_cache_bridge.py test_e2e_load_image.py
 ```
 
 `test_e2e_widget_catalog.py` loads `workflows/all-inspire-nodes.json` and compares the widget names, order and values of
@@ -76,4 +76,5 @@ fixed reference: do not regenerate them from a running server. The server needs 
 `workflows/all-inspire-nodes.input.png` as the first picture of its input directory:
 [`docs/E2E_TEST_STRATEGY.md`](../docs/E2E_TEST_STRATEGY.md) has the setup and the way to add a node. `test_e2e_ui.py` checks the driver in `e2e_ui.py`
 against intercepted requests. `test_e2e_cache_bridge.py` runs Cache Bridge (Inspire) between Empty Image and Preview Image
-on the CPU. Screenshots and traces go to `INSPIRE_E2E_ARTIFACTS`.
+on the CPU. `test_e2e_load_image.py` uploads a picture with transparent pixels to Load Image (Inspire) and compares the
+colors of the IMAGE with the file. Screenshots and traces go to `INSPIRE_E2E_ARTIFACTS`.

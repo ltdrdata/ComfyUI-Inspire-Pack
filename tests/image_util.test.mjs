@@ -3,17 +3,34 @@ import test from 'node:test';
 
 import { makeApp, makeNode, openPage } from './page.mjs';
 
-globalThis.Image = class { complete = true; src = ''; };
+globalThis.Image = class { complete = true; src = ''; width = 8; height = 8; };
+
+const INVALID_VALUE = 0x501;
+const DRAWS = { error: 0, bufferSize: 8 }, REFUSES_THE_PICTURE = { error: INVALID_VALUE, bufferSize: 8 }, SHRINKS_THE_CANVAS = { error: 0, bufferSize: 4 };
+const NO_WEBGL = null;
+let webgl = DRAWS;
 globalThis.document = {
     createElement() {
-        let drawn;
-        return { getContext: () => ({ drawImage(image) { drawn = image; } }), toDataURL: () => `data:image/png;base64,${drawn.src}` };
+        let drawn, context;
+        const gl = ({ error, bufferSize }) => new Proxy({
+            NO_ERROR: 0, drawingBufferWidth: bufferSize, drawingBufferHeight: bufferSize, getError: () => error,
+            texImage2D: (...args) => { drawn = args.at(-1); },
+        }, { get: (target, name) => target[name] ?? (() => {}) });
+        return {
+            getContext(kind) {
+                if (kind === 'webgl' && webgl === NO_WEBGL)
+                    return null;
+                context = kind;
+                return kind === 'webgl' ? gl(webgl) : { drawImage(image) { drawn = image; } };
+            },
+            toDataURL: () => `data:image/png;base64,${context}:${drawn.src}`,
+        };
     },
 };
 
 const STORED = 'data:image/png;base64,stored';
 const file = name => Object.assign(new Image(), { src: `/api/view?filename=${name}&type=input` });
-const copied = name => `data:image/png;base64,/api/view?filename=${name}&type=input`;
+const copied = (name, context = 'webgl') => `data:image/png;base64,${context}:/api/view?filename=${name}&type=input`;
 const widget = (node, name) => node.widgets.find(w => w.name === name);
 
 async function loadImageNode(stored) {
@@ -78,3 +95,12 @@ test('a Clipspace paste keeps the picture it copies, not the file of its name', 
     node.imgs = [file('shared.png')];
     assert.equal(widget(node, 'image_data').value, STORED);
 });
+
+for (const [reason, page] of [['has no WebGL', NO_WEBGL], ['has a GPU that refuses the picture', REFUSES_THE_PICTURE], ['makes the canvas smaller than the picture', SHRINKS_THE_CANVAS]])
+    test(`a page that ${reason} takes the copy of a 2D canvas`, async t => {
+        webgl = page;
+        t.after(() => { webgl = DRAWS; });
+        const node = await loadImageNode();
+        node.imgs = [file('pick.png')];
+        assert.equal(widget(node, 'image_data').value, copied('pick.png', '2d'));
+    });
