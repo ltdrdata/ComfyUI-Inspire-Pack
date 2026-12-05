@@ -324,8 +324,32 @@ def test_prompt_builder_is_validated_whatever_category_the_workflow_holds(pack, 
     assert pack.backend_support.cache["unit"] == ("text", (False, "a fox"))
 
 
-def test_list_counter_starts_again_with_each_prompt(pack):
+def test_list_counter_starts_again_when_a_prompt_runs_not_when_one_is_queued(pack):
+    from comfy_execution.utils import CurrentNodeContext
     counter = pack.prompt_support.ListCounter()
-    assert [counter.doit("x", 10, "4")[0] for _ in range(3)] == [10, 11, 12]
-    submit(pack, {"4": {"class_type": "ListCounter //Inspire", "inputs": {"signal": ["1", 0], "base_value": 10}}})
-    assert counter.doit("x", 10, "4") == (10,)
+    queued = {"4": {"class_type": "ListCounter //Inspire", "inputs": {"signal": ["1", 0], "base_value": 10}}}
+
+    def counts(prompt_id, times):
+        with CurrentNodeContext(prompt_id, "4", 0):
+            return [counter.doit("x", 10, "4")[0] for _ in range(times)]
+
+    submit(pack, queued)
+    submit(pack, queued)
+    assert counts("first", 2) == [10, 11]
+    submit(pack, queued)
+    assert counts("first", 1) == [12]
+    assert counts("second", 3) == [10, 11, 12]
+
+
+def test_random_generator_for_list_draws_the_same_values_in_the_next_prompt_also_when_both_were_queued_at_once(pack):
+    from comfy_execution.utils import CurrentNodeContext
+    generator = pack.prompt_support.RandomGeneratorForList()
+    queued = {"4": {"class_type": "RandomGeneratorForList //Inspire", "inputs": {"signal": ["1", 0], "seed": 7}}}
+
+    def values(prompt_id):
+        with CurrentNodeContext(prompt_id, "4", 0):
+            return [generator.doit("x", 7, "4")[1] for _ in range(3)]
+
+    submit(pack, queued)
+    submit(pack, queued)
+    assert values("first") == values("second")
