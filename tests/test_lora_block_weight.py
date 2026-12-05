@@ -1,4 +1,5 @@
 import json
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -28,7 +29,7 @@ def module(keys):
     return root
 
 
-def tiny_models(unet_weights):
+def tiny_models(unet_weights, lora_weights=None):
     import comfy.model_patcher
     import comfy.sd
     torch.manual_seed(0)
@@ -41,7 +42,8 @@ def tiny_models(unet_weights):
     clip.tokenizer, clip.tokenizer_metadata, clip.tokenizer_options = None, {}, {}
     clip.layer_idx, clip.use_clip_schedule, clip.apply_hooks_to_conds = None, False, None
     lora = {}
-    for key, name in [(key, "lora_unet_" + key.replace(".", "_")) for key in unet_weights] + [(TEXT, "lora_te_text_model_encoder_layers_0_mlp_fc1")]:
+    lora_keys = unet_weights if lora_weights is None else lora_weights
+    for key, name in [(key, "lora_unet_" + key.replace(".", "_")) for key in lora_keys] + [(TEXT, "lora_te_text_model_encoder_layers_0_mlp_fc1")]:
         lora[name + ".lora_up.weight"] = torch.randn(SIZE, RANK)
         lora[name + ".lora_down.weight"] = torch.randn(RANK, SIZE)
     return SimpleNamespace(model=comfy.model_patcher.ModelPatcher(unet, cpu, cpu), clip=clip, lora=lora)
@@ -181,6 +183,74 @@ def test_a_block_past_the_end_of_the_vector_adds_nothing_to_populated_vector(pac
     assert populated == ",".join(["1"] * 11 + ["0"])
 
 
+def notes(pack, tiny, vector, caplog):
+    """What the log says does not fit, for one run of the loader."""
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        lbw(pack, tiny, vector)
+    line = "[Inspire Pack] LoRA Block Weight: "
+    return [record.getMessage()[len(line):] for record in caplog.records if record.getMessage().startswith(line)]
+
+
+@pytest.mark.parametrize("vector", [ONES, "SD-ALL", "SD-OUTALL:1,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1", "%default=0, base=1, out=1, in1-3=0.5, mid1=1, ",
+                                    ",".join(["1", "0 1", "0.5"] + ["1"] * 14), ",".join(["1", "0 1 0.5"] + ["1"] * 15)])
+def test_weights_that_fit_the_lora_leave_no_line_in_the_log(pack, tiny_sub, caplog, vector):
+    assert notes(pack, tiny_sub, vector, caplog) == []
+
+
+def test_a_lora_without_blocks_takes_the_base_alone(pack, caplog):
+    tiny = tiny_models([OUTSIDE, "time_embed.0"])
+    assert notes(pack, tiny, "0.5", caplog) == []
+    assert lbw(pack, tiny, ",".join(["1"] * 17))[1] == "1"
+
+
+OTHER_STACKS = ["joint_blocks.0.x_block.attn.qkv", "joint_blocks.0.context_block.attn.qkv", "joint_blocks.1.x_block.attn.qkv", "single_layers.0.attn.w1"]
+OTHER_OUTSIDE = ["t_embedder.mlp.0", "final_layer.linear"]
+
+
+@pytest.fixture
+def tiny_other(pack):
+    return tiny_models(OTHER_STACKS + OTHER_OUTSIDE)
+
+
+@pytest.mark.parametrize("vector,populated,blocks,outside", [
+    ("0.5,0,1,0.25", "0.5,0,1,0.25", [0, 0, 1, 0.25], 0.5),
+    ("0.5,0 1,1,0.25", "0.5,0 1,1,0.25", [0, 1, 1, 0.25], 0.5),
+    ("%default=0, base=1, double=1", "1,1,1,0", [1, 1, 1, 0], 1),
+    ("%default=0, double2=0.5, single=1", "0,0,0.5,1", [0, 0, 0.5, 1], 0),
+    ("%default=0.25, single1-3=1", "0.25,0.25,0.25,1", [0.25, 0.25, 0.25, 1], 0.25),
+    ("%double.text=0", "1,1 0,1,1", [1, 0, 1, 1], 1),
+    ("%default=0, base=1, double.image=0.5", "1,0.5 0,0.5,0", [0.5, 0, 0.5, 0], 1),
+])
+def test_a_model_without_well_known_stacks_gets_a_block_for_each_block_of_the_stacks_of_its_body(pack, tiny_other, vector, populated, blocks, outside):
+    got, shown = lbw(pack, tiny_other, vector)
+    assert (shown, shares(got, tiny_other, OTHER_STACKS), shares(got, tiny_other, OTHER_OUTSIDE)) == (populated, blocks, [outside, outside])
+
+
+def test_named_weights_take_roles_and_not_the_names_of_the_stacks_in_the_model(pack, tiny_other, tiny, caplog):
+    assert notes(pack, tiny_other, "%default=0, double=1, joint_blocks3=1, layers=1", caplog) == ["not read: joint_blocks3=1, layers=1"]
+    assert lbw(pack, tiny, "%default=0, input_blocks=1, out1=0.5, middle_block=0.25")[1] == "0,0,0,0,0,0,0,0,0.5,0,0,0,0,0,0,0,0"
+
+
+def test_lora_block_info_lists_the_blocks_of_a_model_without_well_known_stacks_by_their_ids(pack, tiny_other, tmp_path, monkeypatch):
+    lora_name = saved_lora(pack, tiny_other.lora, tmp_path, monkeypatch)
+    pack.lora_block_weight.LoraBlockInfo().doit(tiny_other.model, tiny_other.clip, lora_name, "", "5")
+    ((_, data),) = pack.prompt_server.sent
+    text = data["data"]
+    assert "-------[joint_blocks] (2, Subs=3)-------\n DOUBLE0: 2\n DOUBLE1: 1\n" in text
+    assert "-------[single_layers] (1, Subs=1)-------\n SINGLE0: 1\n" in text
+    assert "[Base blocks] (3, Subs=3)" in text and " final_layer.linear.weight\n t_embedder.mlp.0.weight\n" in text
+
+
+def test_a_vector_and_named_weights_as_long_as_a_lora_of_few_blocks_run_without_a_mark(pack):
+    tiny = tiny_models(SD15_BLOCKS_IN_VECTOR_ORDER[:8] + [OUTSIDE])
+    for vector in ("1,0,0,0,0,0,0,0,1", "%default=0, base=1, out=1"):
+        from comfy_execution.utils import CurrentNodeContext
+        with CurrentNodeContext("prompt", "7"):
+            got, populated = lbw(pack, tiny, vector)
+        assert (populated, shares(got, tiny, SD15_BLOCKS_IN_VECTOR_ORDER[6:8]), pack.prompt_server.sent) == ("1,0,0,0,0,0,0,0,1", [0, 1], [])
+
+
 @pytest.mark.parametrize("vector,populated", [
     ("SD-INS", "1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0"),
     ("SD-OUTS:1,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1", "1,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1"),
@@ -192,7 +262,7 @@ def test_presets_and_block_specs_give_a_vector(pack, tiny, vector, populated):
     assert lbw(pack, tiny, vector)[1] == populated
 
 
-@pytest.mark.parametrize("vector", ["1,0,x,1,1,1,1,1,1,1,1,1,1,1,1,1,1", "1,0,1", "NO-SUCH-PRESET"])
+@pytest.mark.parametrize("vector", ["1,0,x,1,1,1,1,1,1,1,1,1,1,1,1,1,1", "1,0,x", "NO-SUCH-PRESET", ""])
 def test_a_vector_it_cannot_read_is_refused(pack, tiny, vector):
     with pytest.raises(ValueError, match="invalid block_vector"):
         lbw(pack, tiny, vector)
@@ -236,13 +306,13 @@ def test_make_and_apply_lbw_give_what_the_loader_gives(pack, tiny, lora_file):
 
 @pytest.mark.parametrize("base", ["1", "0.5", "0"])
 def test_an_sd3_lora_patches_its_context_weights_into_the_model_and_its_text_encoder_weights_into_the_clip(pack, tiny_sd3, tmp_path, monkeypatch, base):
-    vector = ",".join([base] + ["1"] * 11)
+    vector = f"{base},{base}"
     nodes = pack.lora_block_weight
     lora_name = saved_lora(pack, tiny_sd3.lora, tmp_path, monkeypatch)
     loaded, populated = lbw(pack, tiny_sd3, vector)
     lbw_model, _ = nodes.MakeLBW().doit(tiny_sd3.model, tiny_sd3.clip, lora_name, False, 0, 4.0, 1.0, "Preset", vector)
     applied = weights(*nodes.ApplyLBW.doit(tiny_sd3.model, tiny_sd3.clip, 0.8, 0.5, lbw_model))
-    assert populated == base
+    assert populated == vector
     ratio, unpatched = float(base), weights(tiny_sd3.model, tiny_sd3.clip)
     expected = comfy_lora(tiny_sd3, 0.8 * ratio, 0.5 * ratio)
     for got in (loaded, applied):
@@ -721,3 +791,226 @@ def test_lora_block_info_lists_the_layers_of_a_zimage_lora(pack, tiny_zimage, tm
     assert "-------[Layers(DiT)] (30, Subs=150)-------\n LAYER0: 5\n LAYER1: 5\n LAYER2: 5\n" in text and " LAYER10: 5\n" in text and " LAYER29: 5\n" in text
     assert "[Base blocks] (4, Subs=4)" in text and " TXT_ENC0: 1\n" in text
     assert " context_refiner.1.feed_forward.w1.weight\n noise_refiner.0.attention.out.weight\n x_embedder.weight\n" in text
+
+
+SD15_EVERY_BLOCK = [f"input_blocks.{n}.0" for n in range(12)] + [f"middle_block.{n}.0" for n in range(3)] + [f"output_blocks.{n}.0" for n in range(12)]
+SD15_IDS = ["IN1", "IN2", "IN4", "IN5", "IN7", "IN8", "MID1"] + [f"OUT{n}" for n in range(3, 12)]
+
+
+@pytest.fixture
+def tiny_full(pack):
+    return tiny_models(SD15_EVERY_BLOCK + SD15_BLOCKS_IN_VECTOR_ORDER + [OUTSIDE], SD15_BLOCKS_IN_VECTOR_ORDER + [OUTSIDE])
+
+
+def sd15(base, rest, values):
+    return ",".join([base] + [values.get(block, rest) for block in SD15_IDS])
+
+
+OUTS = dict.fromkeys(SD15_IDS[7:], "1")
+
+
+@pytest.mark.parametrize("spec,populated", [
+    ("%default=0, base=1, in5=1", sd15("1", "0", {"IN7": "1"})),
+    ("%default=0, base=1, IN7=1", sd15("1", "0", {"IN7": "1"})),
+    ("%default=0, base=1, IN07=1", sd15("1", "0", {"IN7": "1"})),
+    ("%default=0, base=1, MID=1", sd15("1", "0", {"MID1": "1"})),
+    ("%default=0, base=1, OUT3-5=1", sd15("1", "0", {"OUT3": "1", "OUT4": "1", "OUT5": "1"})),
+    ("%default=0, base=1, out1-2=0.5, OUT9-11=0.25", sd15("1", "0", {"OUT3": "0.5", "OUT4": "0.5", "OUT9": "0.25", "OUT10": "0.25", "OUT11": "0.25"})),
+    ("%default=0, base=1, all2of2=1", sd15("1", "0", OUTS)),
+    ("%default=0, base=1, all2-3of3=1", sd15("1", "0", {"MID1": "1", **OUTS})),
+    ("%default=0, base=1, in2of2=1", sd15("1", "0", {"IN7": "1", "IN8": "1"})),
+    ("%default=0, base=1, IN2of2=1", sd15("1", "0", {"IN7": "1", "IN8": "1"})),
+    ("%all1of3=1, all2of3=0.6, all3of3=0.2", sd15("1", "1", {"MID1": "0.6", **dict.fromkeys(OUTS, "0.2")})),
+    ("%all=~[1,0.6,0.2]", sd15("1", "1", {"MID1": "0.6", **dict.fromkeys(OUTS, "0.2")})),
+    ("%all=~[1,0.6,0.2], IN8=0", sd15("1", "1", {"IN8": "0", "MID1": "0.6", **dict.fromkeys(OUTS, "0.2")})),
+    ("%default=0, in=~[0,1]", sd15("0", "0", {"IN7": "1", "IN8": "1"})),
+    ("%default=0, base=1, in=[0.2,0.4,0.6]", sd15("1", "0", {"IN1": "0.2", "IN2": "0.4", "IN4": "0.6", "IN5": "0.6", "IN7": "0.6", "IN8": "0.6"})),
+    ("%default=0.7, base=1, OUT9-11=0.3", sd15("1", "0.7", {"OUT9": "0.3", "OUT10": "0.3", "OUT11": "0.3"})),
+])
+def test_a_named_weight_picks_blocks_by_their_order_in_the_lora_their_place_in_the_model_or_a_part_of_the_model(pack, tiny_full, spec, populated):
+    from comfy_execution.utils import CurrentNodeContext
+    with CurrentNodeContext("prompt", "7"):
+        got, shown = lbw(pack, tiny_full, spec)
+    assert (shown, pack.prompt_server.sent) == (populated, [])
+    assert shares(got, tiny_full, SD15_BLOCKS_IN_VECTOR_ORDER) == [float(value) for value in populated.split(",")[1:]]
+
+
+def test_an_id_picks_the_same_block_of_a_lora_and_of_a_locon(pack, tiny_full):
+    locon = tiny_models(SD15_EVERY_BLOCK + SD15_BLOCKS_IN_VECTOR_ORDER + [OUTSIDE])
+    for tiny in (tiny_full, locon):
+        got, _ = lbw(pack, tiny, "%default=0, base=1, IN7=0.5")
+        assert shares(got, tiny, ["input_blocks.7.1.proj_in", "input_blocks.8.1.proj_in"]) == [0.5, 0]
+
+
+FLUX_DOUBLE = ["img_attn.qkv", "txt_attn.qkv", "img_mlp.0", "txt_mlp.0"]
+FLUX_BLOCKS = [f"double_blocks.{n}.{w}" for n in range(4) for w in FLUX_DOUBLE] + [f"single_blocks.{n}.linear1" for n in range(8)]
+
+
+@pytest.fixture
+def tiny_flux(pack):
+    return tiny_models(FLUX_BLOCKS + ["final_layer.linear"])
+
+
+@pytest.mark.parametrize("spec,doubles,singles", [
+    ("%default=0, base=1, double=[0.1,0.2]", ["0.1", "0.2", "0.2", "0.2"], ["0"] * 8),
+    ("%double=[0 1 0.5]", ["0 1 0.5 0.5"] * 4, ["1"] * 8),
+    ("%double.img=[0 0.5,1]", ["0 1 0.5 1", "1", "1", "1"], ["1"] * 8),
+    ("%single=~[0,1]", ["1"] * 4, ["0"] * 4 + ["1"] * 4),
+    ("%SINGLE2-5=~[0,1]", ["1"] * 4, ["1", "1", "0", "0", "1", "1", "1", "1"]),
+    ("%single3-6=~[0,1]", ["1"] * 4, ["1", "1", "0", "0", "1", "1", "1", "1"]),
+    ("%DOUBLE1-2=0.5, SINGLE0=0", ["1", "0.5", "0.5", "1"], ["0"] + ["1"] * 7),
+    ("%double.text=0", ["1 0 1 0"] * 4, ["1"] * 8),
+    ("%double.image=0", ["0 1 0 1"] * 4, ["1"] * 8),
+    ("%all.image=0.5", ["0.5 1 0.5 1"] * 4, ["1"] * 8),
+    ("%double.mlp=0", ["1 1 0 0"] * 4, ["1"] * 8),
+    ("%default=0, base=1, double=1, double.text=0", ["1 0 1 0"] * 4, ["0"] * 8),
+    ("%layer=0.5", ["1"] * 4, ["0.5"] * 8),
+])
+def test_a_value_goes_to_the_picked_blocks_in_turn_stretched_or_to_the_picked_weights_of_a_block(pack, tiny_flux, spec, doubles, singles):
+    got, populated = lbw(pack, tiny_flux, spec)
+    assert populated == ",".join(["1"] + doubles + singles)
+    applied = [value.split() for value in doubles] + [[value] for value in singles]
+    expected = [float(block[min(k, len(block) - 1)]) for block, n in zip(applied, [4] * 4 + [1] * 8) for k in range(n)]
+    assert shares(got, tiny_flux, FLUX_BLOCKS) == expected
+
+
+@pytest.mark.parametrize("spec,text", [
+    ("%all.cross=0.5", "no weight for .cross in all"),
+    ("%single.text=0", "no weight for .text in single"),
+    ("%double=[1,1,1,1,1]", "used 4 of 5 entries of double"),
+    ("%DOUBLE0=[0 1 0.5 0.7 0.9], double=[1,1 1 1 1 1]", "more values than sub-blocks in DOUBLE0; more values than sub-blocks in DOUBLE1, DOUBLE2, DOUBLE3"),
+    ("%SD-OUTALL", "used 13 of 17 entries of SD-OUTALL"),
+    ("%in=1, OUT3=1, double5=1", "the LoRA has no block for in=1, OUT3=1, double5=1"),
+    ("%ALL=1, all=-1, in=~1, out=[1,A], double1of0=1, single=[], NO-SUCH-PRESET, default=x", "not read: ALL=1, all=-1, in=~1, out=[1,A], double1of0=1, single=[], NO-SUCH-PRESET, default=x"),
+])
+def test_named_weights_that_do_not_fit_are_named_and_the_rest_apply(pack, tiny_flux, caplog, spec, text):
+    assert notes(pack, tiny_flux, spec, caplog) == [text]
+
+
+WAN_BLOCK = ["self_attn.q", "cross_attn.q", "ffn.0"]
+WAN_BLOCKS = [f"blocks.{n}.{w}" for n in range(6) for w in WAN_BLOCK]
+WAN_OUTSIDE = ["noise_refiner.0.attention.qkv", "text_embedding.0"]
+
+
+@pytest.fixture
+def tiny_wan(pack):
+    return tiny_models(WAN_BLOCKS + WAN_OUTSIDE)
+
+
+@pytest.mark.parametrize("spec,base,entry,block", [
+    ("%default=0, base=0.5, single=1", "0.5", "1", [1, 1, 1]),
+    ("%default=0, base=0.5, layer=1", "0.5", "1", [1, 1, 1]),
+    ("%all.cross=0", "1", "1 0 1", [1, 0, 1]),
+    ("%all.self=0.5, all.ff=0", "1", "0.5 1 0", [0.5, 1, 0]),
+    ("%all.attn.q=0.5", "1", "0.5 0.5 1", [0.5, 0.5, 1]),
+    ("%single.attn=[0 0.5]", "1", "0 0.5 1", [0, 0.5, 1]),
+    ("%default=0.7, base=1, all.cross=0.35", "1", "0.7 0.35 0.7", [0.7, 0.35, 0.7]),
+])
+def test_a_model_without_well_known_stacks_reads_the_role_of_a_stack_and_leaves_a_refiner_with_the_base(pack, tiny_wan, spec, base, entry, block):
+    got, populated = lbw(pack, tiny_wan, spec)
+    assert populated == ",".join([base] + [entry] * 6)
+    assert shares(got, tiny_wan, WAN_BLOCKS + WAN_OUTSIDE) == block * 6 + [float(base)] * 2
+
+
+@pytest.mark.parametrize("outside", ["llm_adapter.blocks.0.self_attn.q", "txtfusion.layerwise_blocks.0.attn.wq", "visual.blocks.0.attn.qkv"])
+def test_a_stack_of_the_text_side_or_of_the_picture_encoder_of_a_model_stays_with_the_base(pack, outside):
+    tiny = tiny_models(WAN_BLOCKS + [outside])
+    got, populated = lbw(pack, tiny, "%default=0, base=0.5, all=1")
+    assert populated == ",".join(["0.5"] + ["1"] * 6)
+    assert shares(got, tiny, [outside]) == [0.5]
+
+
+BOOGU_DOUBLE = ["img_instruct_attn.processor.img_to_q", "img_instruct_attn.processor.instruct_to_q", "img_self_attn.to_q", "instruct_feed_forward.linear_1"]
+
+
+def test_the_text_side_of_a_block_whose_text_parts_start_with_instruct(pack):
+    tiny = tiny_models([f"double_stream_layers.{n}.{w}" for n in range(2) for w in BOOGU_DOUBLE])
+    assert lbw(pack, tiny, "%double.text=0")[1] == "1,1 0 1 0,1 0 1 0"
+    assert lbw(pack, tiny, "%double.image=0")[1] == "1,0 1 0 1,0 1 0 1"
+
+
+def test_an_element_picks_the_weights_of_a_block_whose_name_holds_it(pack, tiny_sub, tiny_wan):
+    got, populated = lbw(pack, tiny_sub, "%IN1.proj=0")
+    assert (populated, shares(got, tiny_sub, IN1_SUB_BLOCKS)) == (",".join(["1", "0 0 1"] + ["1"] * 15), [0, 0, 1])
+    got, populated = lbw(pack, tiny_wan, "%SINGLE2.cross_attn.q=0")
+    assert (populated, shares(got, tiny_wan, WAN_BLOCKS[6:9])) == ("1,1,1,1 0 1,1,1,1", [1, 0, 1])
+
+
+def test_lora_block_info_gives_the_id_a_named_weight_takes(pack, tiny_wan, tmp_path, monkeypatch):
+    lora_name = saved_lora(pack, tiny_wan.lora, tmp_path, monkeypatch)
+    pack.lora_block_weight.LoraBlockInfo().doit(tiny_wan.model, tiny_wan.clip, lora_name, "", "5")
+    ((_, data),) = pack.prompt_server.sent
+    text = data["data"]
+    assert "-------[blocks] (6, Subs=18)-------\n SINGLE0: 3\n SINGLE1: 3\n" in text and " SINGLE5: 3\n" in text
+    assert "[Base blocks] (3, Subs=3)" in text and " noise_refiner.0.attention.qkv.weight\n text_embedding.0.weight\n" in text
+
+
+@pytest.mark.parametrize("spec,populated", [
+    ("%SD-OUTALL, MID=0.5", sd15("1", "0", {"MID1": "0.5", **OUTS})),
+    ("%SD-OUTALL, base=0", sd15("0", "0", OUTS)),
+    ("%base=0.5, SD-OUTALL", sd15("0.5", "0", OUTS)),
+    ("%MID=0.5, SD-OUTALL", sd15("1", "0", OUTS)),
+    ("%SD-AOUT, MID=0.5", sd15("4.0", "1", {"MID1": "0.5", **dict.fromkeys(SD15_IDS[11:], "4.0")})),
+    ("%OUT-ALL, MID=0.5", sd15("1", "0", {"MID1": "0.5", **OUTS})),
+    ("ALL-BACK-HALF", sd15("1", "0", OUTS)),
+    ("ALL-BACK-HALF:%default=0, base=1, all2of2=1", sd15("1", "0", OUTS)),
+])
+def test_a_named_weight_line_starts_from_a_preset_and_a_preset_can_be_a_named_weight_line(pack, tiny_full, spec, populated):
+    assert lbw(pack, tiny_full, spec)[1] == populated
+
+
+@pytest.mark.parametrize("name,sd15_on,flux_on", [
+    ("ALL-FRONT-HALF", SD15_IDS[:7], range(6)),
+    ("ALL-BACK-HALF", SD15_IDS[7:], range(6, 12)),
+    ("ALL-1of3", SD15_IDS[:6], range(4)),
+    ("ALL-2of3", ["MID1"], range(4, 8)),
+    ("ALL-3of3", SD15_IDS[7:], range(8, 12)),
+    ("IN-ALL", SD15_IDS[:6], []),
+    ("MID-ALL", ["MID1"], []),
+    ("OUT-ALL", SD15_IDS[7:], []),
+    ("DOUBLE-ALL", [], range(4)),
+    ("SINGLE-ALL", [], range(4, 12)),
+])
+def test_the_presets_of_named_weights_say_the_same_on_every_model(pack, tiny_full, tiny_flux, name, sd15_on, flux_on):
+    assert lbw(pack, tiny_full, name)[1] == sd15("1", "0", dict.fromkeys(sd15_on, "1"))
+    assert lbw(pack, tiny_flux, name)[1] == ",".join(["1"] + ["1" if n in flux_on else "0" for n in range(12)])
+
+
+def test_a_preset_that_leads_back_to_itself_is_named(pack, tiny_full, monkeypatch, caplog):
+    nodes = pack.lora_block_weight
+    shipped = nodes.load_preset_dict()
+    monkeypatch.setattr(nodes, "load_preset_dict", lambda: {**shipped, "LOOP-A": "%default=0, LOOP-B, out=1", "LOOP-B": "%LOOP-A, MID=1"})
+    assert notes(pack, tiny_full, "LOOP-A", caplog) == ["the preset LOOP-B leads back to itself"]
+    assert lbw(pack, tiny_full, "%LOOP-B")[1] == sd15("0", "0", {"MID1": "1", **OUTS})
+
+
+@pytest.mark.parametrize("vector", [",".join(["1", "0 1 0.5"] + ["1"] * 15), "%IN1=[0 1 0.5]"])
+def test_the_values_of_sub_blocks_reach_the_same_weights_in_whatever_order_comfyui_loads_the_patches(pack, tiny_sub, monkeypatch, vector):
+    import comfy.lora
+    load_lora = comfy.lora.load_lora
+    for order in (lambda patches: patches, lambda patches: dict(reversed(patches.items()))):
+        monkeypatch.setattr(comfy.lora, "load_lora", lambda lora, key_map: order(load_lora(lora, key_map)))
+        got, populated = lbw(pack, tiny_sub, vector)
+        assert (populated.split(",")[1], shares(got, tiny_sub, IN1_SUB_BLOCKS)) == ("0 1 0.5", [0, 1, 0.5])
+
+
+def test_the_lora_keys_of_one_model_do_not_reach_the_next_model(pack, tiny, tmp_path, monkeypatch):
+    other = tiny_models(SD15_BLOCKS_IN_VECTOR_ORDER[:5] + [OUTSIDE])
+    nodes = pack.lora_block_weight
+    lora_name = saved_lora(pack, tiny.lora, tmp_path, monkeypatch)
+    for target in (tiny, other):
+        made, populated = nodes.MakeLBW().doit(target.model, target.clip, lora_name, False, 0, 4.0, 1.0, "Preset", ONES)
+        own = set(target.model.model.state_dict()) | set(target.clip.cond_stage_model.state_dict())
+        assert {key[0] if isinstance(key, tuple) else key for key in made["blocks"]} <= own
+    assert populated == "1,1,1,1,1,1"
+
+
+def test_the_xy_input_runs_a_preset_of_named_weights(pack, tiny_full, tmp_path, monkeypatch):
+    nodes = pack.lora_block_weight
+    lora_name = saved_lora(pack, tiny_full.lora, tmp_path, monkeypatch)
+    (_, (x,)), (_, y) = nodes.XYInput_LoraBlockWeight().doit(lora_name, 0.8, 0.5, False, 0, 4.0, 1.0, "Preset", "ALL-BACK-HALF:%default=0, base=1, all2of2=1/ALL-FRONT-HALF",
+                                                             "viridis", 0.8, 1.5, "Diff")
+    y[1].set_x_capsule(x)
+    for capsule, preset in ((x, "ALL-BACK-HALF"), (y[1], "ALL-FRONT-HALF")):
+        assert_same_weights(weights(*capsule.patch_model(tiny_full.model, tiny_full.clip)), lbw(pack, tiny_full, preset)[0])
+    assert x.getLabel() == "ALL-BACK-HALF"

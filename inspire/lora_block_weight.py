@@ -45,11 +45,131 @@ def load_lbw_preset(filename):
         return []
 
 
-def parse_unet_num(s):
-    if s[1] == '.':
-        return int(s[0])
-    else:
-        return int(s)
+# The names that block vectors, presets and LoRA Block Info have always had for the stacks of the UNet, of FLUX and of Z-Image: (role, label, title).
+WELL_KNOWN = {"input_blocks": ("in", "IN", "Input blocks"), "middle_block": ("mid", "MID", "Middle blocks"), "output_blocks": ("out", "OUT", "Output blocks"),
+              "double_blocks": ("double", "DOUBLE", "Double blocks(MMDiT)"), "single_blocks": ("single", "SINGLE", "Single blocks(DiT)"),
+              "layers": ("single", "LAYER", "Layers(DiT)")}
+
+# The stacks of a UNet in a model without well-known stacks, such as Stable Cascade.
+UNET_STACKS = {"down_blocks": "in", "mid_block": "mid", "up_blocks": "out"}
+
+# Words in the names of the children of a block that has a text side and an image side: FLUX, SD3, Mochi, AuraFlow.
+TWO_STREAMS = [("img_", "txt_"), ("x_block", "context_block"), ("_x", "_y"), ("mlpX", "mlpC")]
+
+ROLES = {"in": ("in",), "mid": ("mid",), "out": ("out",), "double": ("double",), "single": ("single",), "layer": ("single",),
+         "all": ("in", "mid", "out", "double", "single"),
+         "IN": ("in",), "MID": ("mid",), "OUT": ("out",), "DOUBLE": ("double",), "SINGLE": ("single",), "LAYER": ("single",)}
+
+# The words that an element of a % line looks for in the names of the weights of a block. Any other element is itself the word.
+# text is the text side of FLUX (txt_), SD3 (context_block), Qwen-Image (add_), AuraFlow (C, w1), HiDream (_t), Mochi (_y) and Boogu (instruct_).
+# A word that starts with a dot is the start of a part of the name.
+ELEMENTS = {"text": ("txt", "context_block", "add_", "mlpC", "modC", "_t.", "_y.", "attn.w1", ".instruct_"), "self": ("attn1", "self_attn", "self_attention"), "cross": ("attn2", "cross_attn"),
+            "ff": ("ff.", "ff_", "ffn", "mlp", "feed_forward")}
+
+TARGET = re.compile(r"(?P<name>[a-z]+|[A-Z]+)(?:(?P<first>\d+)(?:-(?P<last>\d+))?(?:of(?P<parts>[1-9]\d*))?)?(?:\.(?P<element>.+))?")
+COMMA_OUTSIDE_BRACKETS = re.compile(r",(?![^\[]*\])")
+NUMBER = re.compile(r"\d+\.?\d*|\.\d+")
+FIRST_BLOCK_ENTRY = 2
+
+
+def ceil_div(a, b):
+    return -(-a // b)
+
+
+def name_in_block(key, stack):
+    return key.split(".", stack.count(".") + 3)[-1]
+
+
+def block_of(key):
+    pieces = (key[0] if isinstance(key, tuple) else key).split(".")
+    if pieces[0] != "diffusion_model":
+        return None
+    for i in range(2, len(pieces) - 1):
+        if pieces[i].isdigit():
+            stack = ".".join(pieces[1:i])
+            holds_modules = any(not piece.isdigit() for piece in pieces[i + 1:-1])
+            if stack in WELL_KNOWN or holds_modules:
+                return stack, int(pieces[i])
+            return None
+    return None
+
+
+def role_of(stack, children):
+    last = stack.split(".")[-1]
+    if last in UNET_STACKS:
+        return UNET_STACKS[last]
+    if not any(word in child for child in children for word in ("attn", "attention", "block", "linear1")):
+        return None
+    if any(word in stack for word in ("refiner", "encoder", "tokenizer", "embed", "pooler", "adapter", "txt", "visual")):
+        return None
+    if any(word in last for word in ("double", "joint", "dual")):
+        return "double"
+    if "single" in last:
+        return "single"
+    if any(any(a in child for child in children) and any(b in child for child in children) for a, b in TWO_STREAMS):
+        return "double"
+    return "single"
+
+
+def block_stacks(keys):
+    counts, children = {}, {}
+    for key in keys:
+        block = block_of(key)
+        if block is not None:
+            stack, number = block
+            counts[stack] = max(counts.get(stack, 0), number + 1)
+            children.setdefault(stack, set()).add(name_in_block(key, stack).split(".")[0])
+    well_known = [(stack, WELL_KNOWN[stack][0], counts[stack]) for stack in WELL_KNOWN if stack in counts]
+    if well_known:
+        return well_known
+    return [(stack, role, counts[stack]) for stack in counts if (role := role_of(stack, children[stack])) is not None]
+
+
+def stack_starts(layout, roles):
+    start, total = {}, 0
+    for stack, role, count in layout:
+        if role in roles:
+            start[stack] = total
+            total += count
+    return start, total
+
+
+def block_id(layout, stack, number):
+    role = next(role for name, role, _ in layout if name == stack)
+    label = WELL_KNOWN[stack][1] if stack in WELL_KNOWN else role.upper()
+    return f"{label}{stack_starts(layout, (role,))[0][stack] + number}"
+
+
+def picks_weight(element, role, name):
+    dotted = "." + name
+    if element == "image":
+        return role == "double" and not any(word in dotted for word in ELEMENTS["text"])
+    return (element != "text" or role == "double") and any(word in dotted for word in ELEMENTS.get(element, (element,)))
+
+
+def sort_blocks(model, loaded):
+    keys = list(model.state_dict())
+    layout = block_stacks(keys)
+    stacks = [stack for stack, _, _ in layout]
+    order = {key: i for i, key in enumerate(keys)}
+
+    def place(patch):
+        # the key of a patch for a part of a weight is (key, (dim, offset, size)) or (key, None, function)
+        key = patch[0]
+        if isinstance(key, tuple):
+            return order[key[0]], key[1][1] if key[1] is not None else 0
+        return order[key], 0
+
+    blocks, others = {}, []
+    for key, v in loaded.items():
+        block = block_of(key)
+        if block is not None and block[0] in stacks:
+            blocks.setdefault(block, []).append((key, v))
+        else:
+            others.append((key, v))
+    for patches in blocks.values():
+        patches.sort(key=place)
+    return layout, sorted(blocks.items(), key=lambda item: (stacks.index(item[0][0]), item[0][1])), others
 
 
 def lbw_layers(lbw_model):
@@ -167,9 +287,6 @@ class LoraLoaderBlockWeight:
 
     @staticmethod
     def validate(vectors):
-        if len(vectors) < 12:
-            return False
-
         for x in vectors:
             if x in ['R', 'r', 'U', 'u', 'A', 'a', 'B', 'b'] or is_numeric_string(x):
                 continue
@@ -224,161 +341,116 @@ class LoraLoaderBlockWeight:
             return value
 
     @staticmethod
-    def block_spec_parser(loaded, spec):
+    def block_spec_parser(layout, blocks, spec, presets, notes):
         if not spec.startswith("%"):
             return spec
-        else:
-            items = [x.strip() for x in spec[1:].split(',')]
 
-            input_blocks_set = set()
-            middle_blocks_set= set()
-            output_blocks_set = set()
-            double_blocks_set = set()
-            single_blocks_set = set()
-            layer_blocks_set = set()
+        def expand(text, chain):
+            for item in COMMA_OUTSIDE_BRACKETS.split(text):
+                item = item.strip()
+                if presets.get(item, "").startswith("%"):
+                    if item in chain:
+                        notes.append(f"the preset {item} leads back to itself")
+                    else:
+                        yield from expand(presets[item][1:], chain + [item])
+                elif item:
+                    yield item
 
-            for key, v in loaded.items():
-                if isinstance(key, tuple):
-                    k = key[0]
+        items = list(expand(spec[1:], []))
+
+        given = {}
+        for item in items:
+            target, _, value = item.partition("=")
+            if target in ("default", "base") and NUMBER.fullmatch(value):
+                given[target] = str(float(value))
+
+        roles = {stack: role for stack, role, _ in layout}
+        names = [[name_in_block(key[0] if isinstance(key, tuple) else key, stack) for key, _ in patches] for (stack, _), patches in blocks]
+        values = [[given.get("default", "1")] * len(patches) for _, patches in blocks]
+        preset_base = None
+        no_block = []
+        not_read = []
+
+        for item in items:
+            target, equals, value = item.partition("=")
+            if not equals:
+                vector = presets.get(item, "").split(",")
+                if item not in presets or not LoraLoaderBlockWeight.validate(vector):
+                    not_read.append(item)
+                    continue
+                preset_base, entries = vector[0].strip(), vector[1:]
+                if len(entries) > len(blocks):
+                    notes.append(f"used {len(blocks) + 1} of {len(vector)} entries of {item}")
+                for i, block_values in enumerate(values):
+                    entry = entries[min(i, len(entries) - 1)].split() if entries else block_values
+                    values[i] = [entry[min(k, len(entry) - 1)] for k in range(len(block_values))]
+                continue
+
+            if target in ("default", "base") and NUMBER.fullmatch(value):
+                continue
+
+            match = TARGET.fullmatch(target)
+            bracket = re.fullmatch(r"(~?)\[(.*)\]", value)
+            entries = [[value]] if bracket is None else [entry.split() for entry in bracket[2].split(",")]
+            if match is None or match["name"] not in ROLES or not all(entry and all(NUMBER.fullmatch(v) for v in entry) for entry in entries):
+                not_read.append(item)
+                continue
+            entries = [[str(float(v)) for v in entry] for entry in entries]
+            stretched = bracket is not None and bracket[1] == "~"
+
+            name, first, last, parts, element = match.groups()
+            start, total = stack_starts(layout, ROLES[name])
+            mine = [(i, start[stack] + number) for i, ((stack, number), _) in enumerate(blocks) if stack in start]
+            nth_of_lora = first is not None and parts is None and name.islower()
+            if nth_of_lora:
+                mine = mine[max(int(first), 1) - 1:int(last or first)]
+                picked = [(i, at, len(mine)) for at, (i, _) in enumerate(mine)]
+            else:
+                if first is None:
+                    lo, hi = 0, total
+                elif parts is None:
+                    lo, hi = int(first), int(last or first) + 1
                 else:
-                    k = key
+                    lo, hi = ceil_div((int(first) - 1) * total, int(parts)), ceil_div(int(last or first) * total, int(parts))
+                picked = [(i, place - lo, hi - lo) for i, place in mine if lo <= place < hi]
 
-                k_unet = k[len("diffusion_model."):]
+            if not picked:
+                no_block.append(item)
+                continue
 
-                if k_unet.startswith("input_blocks."):
-                    k_unet_num = k_unet[len("input_blocks."):len("input_blocks.")+2]
-                    k_unet_int = parse_unet_num(k_unet_num)
-                    input_blocks_set.add(k_unet_int)
-                elif k_unet.startswith("middle_block."):
-                    k_unet_num = k_unet[len("middle_block."):len("middle_block.")+2]
-                    k_unet_int = parse_unet_num(k_unet_num)
-                    middle_blocks_set.add(k_unet_int)
-                elif k_unet.startswith("output_blocks."):
-                    k_unet_num = k_unet[len("output_blocks."):len("output_blocks.")+2]
-                    k_unet_int = parse_unet_num(k_unet_num)
-                    output_blocks_set.add(k_unet_int)
-                elif k_unet.startswith("double_blocks."):
-                    k_unet_num = k_unet[len("double_blocks."):len("double_blocks.") + 2]
-                    k_unet_int = parse_unet_num(k_unet_num)
-                    double_blocks_set.add(k_unet_int)
-                elif k_unet.startswith("single_blocks."):
-                    k_unet_num = k_unet[len("single_blocks."):len("single_blocks.") + 2]
-                    k_unet_int = parse_unet_num(k_unet_num)
-                    single_blocks_set.add(k_unet_int)
-                elif k.startswith("diffusion_model.layers."):
-                    k_unet_num = k_unet[len("layers."):len("layers.") + 2]
-                    k_unet_int = parse_unet_num(k_unet_num)
-                    layer_blocks_set.add(k_unet_int)
+            found = False
+            too_many = []
+            for at, (i, offset, span) in enumerate(picked):
+                entry = entries[offset * len(entries) // span] if stretched else entries[min(at, len(entries) - 1)]
+                (stack, number), _ = blocks[i]
+                weights = [k for k, weight in enumerate(names[i]) if element is None or picks_weight(element, roles[stack], weight)]
+                for n, k in enumerate(weights):
+                    values[i][k] = entry[min(n, len(entry) - 1)]
+                if len(entry) > len(weights) > 0:
+                    too_many.append(block_id(layout, stack, number))
+                found = found or bool(weights)
 
-            pat1 = re.compile(r"(default|base)=([0-9.]+)")
-            pat2 = re.compile(r"(in|out|mid|double|single|layer)([0-9]+)-([0-9]+)=([0-9.]+)")
-            pat3 = re.compile(r"(in|out|mid|double|single|layer)([0-9]+)=([0-9.]+)")
-            pat4 = re.compile(r"(in|out|mid|double|single|layer)=([0-9.]+)")
+            if not found:
+                notes.append(f"no weight for .{element} in {target.partition('.')[0]}")
+            if not stretched and len(entries) > len(picked):
+                notes.append(f"used {len(picked)} of {len(entries)} entries of {target}")
+            if too_many:
+                notes.append(f"more values than sub-blocks in {', '.join(too_many)}")
 
-            base_spec = None
-            default_spec = 1.0
+        if no_block:
+            notes.append(f"the LoRA has no block for {', '.join(no_block)}")
+        if not_read:
+            notes.append(f"not read: {', '.join(not_read)}")
 
-            for item in items:
-                match = pat1.match(item)
-                if match:
-                    if match[1] == 'base':
-                        base_spec = match[2]
-                        continue
-
-                    if match[1] == 'default':
-                        default_spec = match[2]
-                        continue
-
-            if base_spec is None:
-                base_spec = default_spec
-
-            input_blocks = [default_spec] * len(input_blocks_set)
-            middle_blocks = [default_spec] * len(middle_blocks_set)
-            output_blocks = [default_spec] * len(output_blocks_set)
-            double_blocks = [default_spec] * len(double_blocks_set)
-            single_blocks = [default_spec] * len(single_blocks_set)
-            layer_blocks = [default_spec] * len(layer_blocks_set)
-
-            for item in items:
-                match = pat2.match(item)
-                if match:
-                    for x in range(int(match[2])-1, int(match[3])):
-                        value = float(match[4])
-
-                        if x < 0:
-                            continue
-
-                        if match[1] == 'in' and len(input_blocks) > x:
-                            input_blocks[x] = value
-                        elif match[1] == 'out' and len(output_blocks) > x:
-                            output_blocks[x] = value
-                        elif match[1] == 'mid' and len(middle_blocks) > x:
-                            middle_blocks[x] = value
-                        elif match[1] == 'double' and len(double_blocks) > x:
-                            double_blocks[x] = value
-                        elif match[1] == 'single' and len(single_blocks) > x:
-                            single_blocks[x] = value
-                        elif match[1] == 'layer' and len(layer_blocks) > x:
-                            layer_blocks[x] = value
-
-                    continue
-
-                match = pat3.match(item)
-                if match:
-                    value = float(match[3])
-                    x = int(match[2]) - 1
-
-                    if x < 0:
-                        continue
-
-                    if match[1] == 'in' and len(input_blocks) > x:
-                        input_blocks[x] = value
-                    elif match[1] == 'out' and len(output_blocks) > x:
-                        output_blocks[x] = value
-                    elif match[1] == 'mid' and len(middle_blocks) > x:
-                        middle_blocks[x] = value
-                    elif match[1] == 'double' and len(double_blocks) > x:
-                        double_blocks[x] = value
-                    elif match[1] == 'single' and len(single_blocks) > x:
-                        single_blocks[x] = value
-                    elif match[1] == 'layer' and len(layer_blocks) > x:
-                        layer_blocks[x] = value
-
-                    continue
-
-                match = pat4.match(item)
-                if match:
-                    value = float(match[2])
-
-                    if match[1] == 'in':
-                        input_blocks = [value] * len(input_blocks)
-                    elif match[1] == 'out':
-                        output_blocks = [value] * len(output_blocks)
-                    elif match[1] == 'mid':
-                        middle_blocks = [value] * len(middle_blocks)
-                    elif match[1] == 'double':
-                        double_blocks = [value] * len(double_blocks)
-                    elif match[1] == 'single':
-                        single_blocks = [value] * len(single_blocks)
-                    elif match[1] == 'layer':
-                        layer_blocks = [value] * len(layer_blocks)
-
-                    continue
-
-            # concat specs
-            res = [str(base_spec)]
-            for x in (input_blocks + middle_blocks + output_blocks + double_blocks + single_blocks + layer_blocks):
-                res.append(str(x))
-
-            return ",".join(res)
+        base = given.get("base", preset_base or given.get("default", "1"))
+        return ",".join([base] + [block_values[0] if len(set(block_values)) == 1 else " ".join(block_values) for block_values in values])
 
     @staticmethod
     def load_lbw(model, clip, lora, inverse, seed, A, B, block_vector):
-        key_map = comfy.lora.model_lora_keys_unet(model.model)
+        key_map = comfy.lora.model_lora_keys_unet(model.model, {})
         key_map = comfy.lora.model_lora_keys_clip(clip.cond_stage_model, key_map)
         loaded = comfy.lora.load_lora(lora, key_map)
-
-        block_vector = LoraLoaderBlockWeight.block_spec_parser(loaded, block_vector)
+        layout, blocks, others = sort_blocks(model.model, loaded)
 
         block_vector = block_vector.split(":")
         if len(block_vector) > 1:
@@ -386,58 +458,19 @@ class LoraLoaderBlockWeight:
         else:
             block_vector = block_vector[0]
 
+        preset_dict = load_preset_dict()
+        block_vector = preset_dict.get(block_vector.strip(), block_vector)
+
+        notes = []
+        block_vector = LoraLoaderBlockWeight.block_spec_parser(layout, blocks, block_vector, preset_dict, notes)
+
         vector = block_vector.split(",")
 
         if not LoraLoaderBlockWeight.validate(vector):
-            preset_dict = load_preset_dict()
             if len(vector) > 0 and vector[0].strip() in preset_dict:
                 vector = preset_dict[vector[0].strip()].split(",")
             else:
                 raise ValueError(f"[LoraLoaderBlockWeight] invalid block_vector '{block_vector}'")
-
-        # sort: input, middle, output, others
-        input_blocks = []
-        middle_blocks = []
-        output_blocks = []
-        double_blocks = []
-        single_blocks = []
-        layer_blocks = []
-        others = []
-        for key, v in loaded.items():
-            if isinstance(key, tuple):
-                k = key[0]
-            else:
-                k = key
-
-            k_unet = k[len("diffusion_model."):]
-
-            if k_unet.startswith("input_blocks."):
-                k_unet_num = k_unet[len("input_blocks."):len("input_blocks.")+2]
-                input_blocks.append((key, v, parse_unet_num(k_unet_num), k_unet))
-            elif k_unet.startswith("middle_block."):
-                k_unet_num = k_unet[len("middle_block."):len("middle_block.")+2]
-                middle_blocks.append((key, v, parse_unet_num(k_unet_num), k_unet))
-            elif k_unet.startswith("output_blocks."):
-                k_unet_num = k_unet[len("output_blocks."):len("output_blocks.")+2]
-                output_blocks.append((key, v, parse_unet_num(k_unet_num), k_unet))
-            elif k_unet.startswith("double_blocks."):
-                k_unet_num = k_unet[len("double_blocks."):len("double_blocks.")+2]
-                double_blocks.append((key, v, parse_unet_num(k_unet_num), k_unet))
-            elif k_unet.startswith("single_blocks."):
-                k_unet_num = k_unet[len("single_blocks."):len("single_blocks.")+2]
-                single_blocks.append((key, v, parse_unet_num(k_unet_num), k_unet))
-            elif k.startswith("diffusion_model.layers."):
-                k_unet_num = k_unet[len("layers."):len("layers.")+2]
-                layer_blocks.append((key, v, parse_unet_num(k_unet_num), k_unet))
-            else:
-                others.append((key, v, k_unet))
-
-        input_blocks = sorted(input_blocks, key=lambda x: x[2])
-        middle_blocks = sorted(middle_blocks, key=lambda x: x[2])
-        output_blocks = sorted(output_blocks, key=lambda x: x[2])
-        double_blocks = sorted(double_blocks, key=lambda x: x[2])
-        single_blocks = sorted(single_blocks, key=lambda x: x[2])
-        layer_blocks = sorted(layer_blocks, key=lambda x: x[2])
 
         # prepare patch
         np.random.seed(seed % (2**31))
@@ -447,13 +480,13 @@ class LoraLoaderBlockWeight:
         ratio = 1.0
         vector_i = 1
 
-        last_k_unet_num = None
+        last_block = None
 
         block_weights = {}
         muted_weights = []
 
-        for k, v, k_unet_num, k_unet in (input_blocks + middle_blocks + output_blocks + double_blocks + single_blocks + layer_blocks):
-            if last_k_unet_num != k_unet_num and len(vector) > vector_i:
+        for block, k, v in ((block, k, v) for block, patches in blocks for k, v in patches):
+            if last_block != block and len(vector) > vector_i:
                 ratios = LoraLoaderBlockWeight.convert_vector_value(A, B, vector[vector_i].strip())
                 ratio = ratios.pop(0)
 
@@ -467,7 +500,7 @@ class LoraLoaderBlockWeight:
 
                 vector_i += 1
             else:
-                if last_k_unet_num != k_unet_num:
+                if last_block != block:
                     block_values = None  # a block past the end of the vector has no entry in populated_vector
 
                 if len(ratios) > 0:
@@ -480,7 +513,7 @@ class LoraLoaderBlockWeight:
                 else:
                     populated_ratio = ratio
 
-            last_k_unet_num = k_unet_num
+            last_block = block
 
             if block_values is not None:
                 block_values.append(LoraLoaderBlockWeight.norm_value(populated_ratio))
@@ -504,11 +537,14 @@ class LoraLoaderBlockWeight:
 
         populated_vector_list.insert(0, LoraLoaderBlockWeight.norm_value(populated_ratio))
 
-        for k, v, k_unet in others:
+        for k, v in others:
             if populated_ratio != 0:
                 block_weights[k] = v, populated_ratio
             else:
                 muted_weights.append(k)
+
+        if notes:
+            logging.warning(f"[Inspire Pack] LoRA Block Weight: {'; '.join(notes)}")
 
         populated_vector = ','.join(map(str, populated_vector_list))
         return block_weights, muted_weights, populated_vector
@@ -923,7 +959,7 @@ class LoraBlockInfo:
 
     @staticmethod
     def extract_info(model, clip, lora):
-        key_map = comfy.lora.model_lora_keys_unet(model.model)
+        key_map = comfy.lora.model_lora_keys_unet(model.model, {})
         key_map = comfy.lora.model_lora_keys_clip(clip.cond_stage_model, key_map)
         loaded = comfy.lora.load_lora(lora, key_map)
 
@@ -933,17 +969,7 @@ class LoraBlockInfo:
             else:
                 return int(s)
 
-        input_block_count = set()
-        input_blocks = []
-        input_blocks_map = {}
-
-        middle_block_count = set()
-        middle_blocks = []
-        middle_blocks_map = {}
-
-        output_block_count = set()
-        output_blocks = []
-        output_blocks_map = {}
+        layout, blocks, outside = sort_blocks(model.model, loaded)
 
         text_block_count1 = set()
         text_blocks1 = []
@@ -953,20 +979,8 @@ class LoraBlockInfo:
         text_blocks2 = []
         text_blocks_map2 = {}
 
-        double_block_count = set()
-        double_blocks = []
-        double_blocks_map = {}
-
-        single_block_count = set()
-        single_blocks = []
-        single_blocks_map = {}
-
-        layer_block_count = set()
-        layer_blocks = []
-        layer_blocks_map = {}
-
         others = []
-        for key, v in loaded.items():
+        for key, v in outside:
             if isinstance(key, tuple):
                 k = key[0]
             else:
@@ -974,73 +988,7 @@ class LoraBlockInfo:
 
             k_unet = k[len("diffusion_model."):]
 
-            if k_unet.startswith("input_blocks."):
-                k_unet_num = k_unet[len("input_blocks."):len("input_blocks.")+2]
-                k_unet_int = parse_unet_num(k_unet_num)
-
-                input_block_count.add(k_unet_int)
-                input_blocks.append(k_unet)
-                if k_unet_int in input_blocks_map:
-                    input_blocks_map[k_unet_int].append(k_unet)
-                else:
-                    input_blocks_map[k_unet_int] = [k_unet]
-
-            elif k_unet.startswith("middle_block."):
-                k_unet_num = k_unet[len("middle_block."):len("middle_block.")+2]
-                k_unet_int = parse_unet_num(k_unet_num)
-
-                middle_block_count.add(k_unet_int)
-                middle_blocks.append(k_unet)
-                if k_unet_int in middle_blocks_map:
-                    middle_blocks_map[k_unet_int].append(k_unet)
-                else:
-                    middle_blocks_map[k_unet_int] = [k_unet]
-
-            elif k_unet.startswith("output_blocks."):
-                k_unet_num = k_unet[len("output_blocks."):len("output_blocks.")+2]
-                k_unet_int = parse_unet_num(k_unet_num)
-
-                output_block_count.add(k_unet_int)
-                output_blocks.append(k_unet)
-                if k_unet_int in output_blocks_map:
-                    output_blocks_map[k_unet_int].append(k_unet)
-                else:
-                    output_blocks_map[k_unet_int] = [k_unet]
-
-            elif k_unet.startswith("double_blocks."):
-                k_unet_num = k_unet[len("double_blocks."):len("double_blocks.") + 2]
-                k_unet_int = parse_unet_num(k_unet_num)
-
-                double_block_count.add(k_unet_int)
-                double_blocks.append(k_unet)
-                if k_unet_int in double_blocks_map:
-                    double_blocks_map[k_unet_int].append(k_unet)
-                else:
-                    double_blocks_map[k_unet_int] = [k_unet]
-
-            elif k_unet.startswith("single_blocks."):
-                k_unet_num = k_unet[len("single_blocks."):len("single_blocks.") + 2]
-                k_unet_int = parse_unet_num(k_unet_num)
-
-                single_block_count.add(k_unet_int)
-                single_blocks.append(k_unet)
-                if k_unet_int in single_blocks_map:
-                    single_blocks_map[k_unet_int].append(k_unet)
-                else:
-                    single_blocks_map[k_unet_int] = [k_unet]
-
-            elif k.startswith("diffusion_model.layers."):
-                k_unet_num = k_unet[len("layers."):len("layers.") + 2]
-                k_unet_int = parse_unet_num(k_unet_num)
-
-                layer_block_count.add(k_unet_int)
-                layer_blocks.append(k_unet)
-                if k_unet_int in layer_blocks_map:
-                    layer_blocks_map[k_unet_int].append(k_unet)
-                else:
-                    layer_blocks_map[k_unet_int] = [k_unet]
-
-            elif k_unet.startswith("er.text_model.encoder.layers."):
+            if k_unet.startswith("er.text_model.encoder.layers."):
                 k_unet_num = k_unet[len("er.text_model.encoder.layers."):len("er.text_model.encoder.layers.")+2]
                 k_unet_int = parse_unet_num(k_unet_num)
 
@@ -1067,48 +1015,14 @@ class LoraBlockInfo:
 
         text = ""
 
-        input_blocks = sorted(input_blocks)
-        middle_blocks = sorted(middle_blocks)
-        output_blocks = sorted(output_blocks)
-        double_blocks = sorted(double_blocks)
-        single_blocks = sorted(single_blocks)
         others = sorted(others)
 
-        if len(input_block_count) > 0:
-            text += f"\n-------[Input blocks] ({len(input_block_count)}, Subs={len(input_blocks)})-------\n"
-            input_keys = sorted(input_blocks_map.keys())
-            for x in input_keys:
-                text += f" IN{x}: {len(input_blocks_map[x])}\n"
-
-        if len(middle_block_count) > 0:
-            text += f"\n-------[Middle blocks] ({len(middle_block_count)}, Subs={len(middle_blocks)})-------\n"
-            middle_keys = sorted(middle_blocks_map.keys())
-            for x in middle_keys:
-                text += f" MID{x}: {len(middle_blocks_map[x])}\n"
-
-        if len(output_block_count) > 0:
-            text += f"\n-------[Output blocks] ({len(output_block_count)}, Subs={len(output_blocks)})-------\n"
-            output_keys = sorted(output_blocks_map.keys())
-            for x in output_keys:
-                text += f" OUT{x}: {len(output_blocks_map[x])}\n"
-
-        if len(double_block_count) > 0:
-            text += f"\n-------[Double blocks(MMDiT)] ({len(double_block_count)}, Subs={len(double_blocks)})-------\n"
-            double_keys = sorted(double_blocks_map.keys())
-            for x in double_keys:
-                text += f" DOUBLE{x}: {len(double_blocks_map[x])}\n"
-
-        if len(single_block_count) > 0:
-            text += f"\n-------[Single blocks(DiT)] ({len(single_block_count)}, Subs={len(single_blocks)})-------\n"
-            single_keys = sorted(single_blocks_map.keys())
-            for x in single_keys:
-                text += f" SINGLE{x}: {len(single_blocks_map[x])}\n"
-
-        if len(layer_block_count) > 0:
-            text += f"\n-------[Layers(DiT)] ({len(layer_block_count)}, Subs={len(layer_blocks)})-------\n"
-            layer_keys = sorted(layer_blocks_map.keys())
-            for x in layer_keys:
-                text += f" LAYER{x}: {len(layer_blocks_map[x])}\n"
+        for stack in dict.fromkeys(stack for (stack, _), _ in blocks):
+            found = [(number, patches) for (name, number), patches in blocks if name == stack]
+            title = WELL_KNOWN[stack][2] if stack in WELL_KNOWN else stack
+            text += f"\n-------[{title}] ({len(found)}, Subs={sum(len(patches) for _, patches in found)})-------\n"
+            for number, patches in found:
+                text += f" {block_id(layout, stack, number)}: {len(patches)}\n"
 
         text += f"\n-------[Base blocks] ({len(text_block_count1) + len(text_block_count2) + len(others)}, Subs={len(text_blocks1) + len(text_blocks2) + len(others)})-------\n"
         text_keys1 = sorted(text_blocks_map1.keys())
