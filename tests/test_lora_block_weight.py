@@ -1,5 +1,7 @@
 import json
 import logging
+import re
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -943,6 +945,87 @@ def test_lora_block_info_gives_the_id_a_named_weight_takes(pack, tiny_wan, tmp_p
     text = data["data"]
     assert "-------[blocks] (6, Subs=18)-------\n SINGLE0: 3\n SINGLE1: 3\n" in text and " SINGLE5: 3\n" in text
     assert "[Base blocks] (3, Subs=3)" in text and " noise_refiner.0.attention.qkv.weight\n text_embedding.0.weight\n" in text
+
+
+def lbw_blocks(pack, folder, custom):
+    shutil.copy(ROOT / "resources" / "lbw-blocks.yaml", folder)
+    (folder / "lbw-blocks.custom.yaml").write_text(custom, encoding="utf-8")
+    return pack.lora_block_weight.load_lbw_blocks(folder)
+
+
+@pytest.mark.parametrize("custom,populated,blocks,refiner", [
+    ("", "0.5,0,0,0,0,0,0", 0, 0.5),
+    ("stacks:\n  blocks: double\n", "0.5,1,1,1,1,1,1", 1, 0.5),
+    ("stacks:\n  noise_refiner: double\n", "0.5,0,0,0,0,0,0,1", 0, 1),
+    ("stacks:\n  blocks: none\n", "0.5", 0.5, 0.5),
+])
+def test_a_stack_the_custom_file_names_takes_its_role_or_stays_with_the_base(pack, tiny_wan, tmp_path, monkeypatch, custom, populated, blocks, refiner):
+    monkeypatch.setattr(pack.lora_block_weight, "LBW_BLOCKS", lbw_blocks(pack, tmp_path, custom))
+    got, shown = lbw(pack, tiny_wan, "%default=0, base=0.5, double=1")
+    assert (shown, shares(got, tiny_wan, WAN_BLOCKS + WAN_OUTSIDE)) == (populated, [blocks] * 18 + [refiner, 0.5])
+
+
+def test_the_custom_file_names_a_stack_by_its_whole_name_before_its_last_part(pack, tmp_path, monkeypatch):
+    tiny = tiny_models(["main.blocks.0.attn.q", "main.blocks.1.attn.q", "refiner.blocks.0.attn.q"])
+    monkeypatch.setattr(pack.lora_block_weight, "LBW_BLOCKS", lbw_blocks(pack, tmp_path, "stacks:\n  blocks: double\n"))
+    assert lbw(pack, tiny, "%default=0, base=0.5, double=1")[1] == "0.5,1,1,1"
+    monkeypatch.setattr(pack.lora_block_weight, "LBW_BLOCKS", lbw_blocks(pack, tmp_path, "stacks:\n  blocks: double\n  refiner.blocks: none\n"))
+    assert lbw(pack, tiny, "%default=0, base=0.5, double=1")[1] == "0.5,1,1"
+
+
+@pytest.mark.parametrize("custom,spec,block,before,after", [
+    ("elements:\n  cross: [cross_attention]\n", "%all.cross=0", ["cross_attn.q", "cross_attention.q", "ffn.0"], "0 1 1", "0 0 1"),
+    ("elements:\n  kv: [to_k, to_v]\n", "%all.kv=0", ["attn.to_q", "attn.to_k", "attn.to_v"], "1", "1 0 0"),
+])
+def test_an_element_also_picks_the_weights_with_a_word_the_custom_file_gives_it(pack, tmp_path, monkeypatch, custom, spec, block, before, after):
+    tiny = tiny_models([f"blocks.{n}.{w}" for n in range(2) for w in block])
+    assert lbw(pack, tiny, spec)[1] == f"1,{before},{before}"
+    monkeypatch.setattr(pack.lora_block_weight, "LBW_BLOCKS", lbw_blocks(pack, tmp_path, custom))
+    got, populated = lbw(pack, tiny, spec)
+    assert (populated, shares(got, tiny, [f"blocks.1.{w}" for w in block])) == (f"1,{after},{after}", [float(v) for v in after.split()])
+
+
+@pytest.mark.parametrize("custom,left_out", [
+    ("- stacks\n", "is not read"),
+    ("elements: [attn3]\n", "elements is left out"),
+    ("stack:\n  blocks: double\n", "stack is left out"),
+    ("stacks:\n  blocks: doubel\n", "stacks: blocks is left out: 'doubel'"),
+    ("elements:\n  cross: attn3\n", "elements: cross is left out: 'attn3'"),
+    ("rules:\n  two_streams: [[img_, txt_, vid_]]\n", "rules: two_streams is left out"),
+    ("rules:\n  doubel: [twin]\n", "rules: doubel is left out"),
+    ("well_known:\n  blocks: {role: single}\n", "well_known: blocks is left out"),
+    ("stacks: {blocks: [double\n", "is not read"),
+])
+def test_a_custom_file_of_the_wrong_shape_is_left_out_and_named_in_the_log(pack, tmp_path, caplog, custom, left_out):
+    shipped = lbw_blocks(pack, tmp_path, "")
+    with caplog.at_level(logging.WARNING):
+        assert lbw_blocks(pack, tmp_path, custom) == shipped
+    assert f"[Inspire Pack] LoRA Block Weight: {tmp_path / 'lbw-blocks.custom.yaml'}" in caplog.text and left_out in caplog.text
+
+
+def test_a_wrong_entry_of_the_custom_file_is_left_out_and_its_other_entries_apply(pack, tiny_wan, tmp_path, monkeypatch, caplog):
+    with caplog.at_level(logging.WARNING):
+        monkeypatch.setattr(pack.lora_block_weight, "LBW_BLOCKS", lbw_blocks(pack, tmp_path, "stacks:\n  noise_refiner: doubel\n  blocks: double\nelements:\n  cross: attn3\n"))
+    assert "stacks: noise_refiner is left out" in caplog.text and "elements: cross is left out" in caplog.text
+    assert lbw(pack, tiny_wan, "%default=0, base=0.5, double=1")[1] == "0.5,1,1,1,1,1,1"
+
+
+@pytest.mark.parametrize("shipped", [None, "stacks: {blocks: [double\n", "- a list\n"])
+def test_a_shipped_file_that_cannot_be_read_stops_nothing_and_every_weight_goes_with_the_base(pack, tiny, tmp_path, monkeypatch, caplog, shipped):
+    if shipped is not None:
+        (tmp_path / "lbw-blocks.yaml").write_text(shipped, encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        monkeypatch.setattr(pack.lora_block_weight, "LBW_BLOCKS", pack.lora_block_weight.load_lbw_blocks(tmp_path))
+    assert f"{tmp_path / 'lbw-blocks.yaml'} is not read" in caplog.text
+    assert lbw(pack, tiny, "0.5,1,1")[1] == "0.5"
+    assert lbw(pack, tiny, "%default=0, base=0.5, in=1, all.cross=1, double.image=1")[1] == "0.5"
+
+
+def test_the_example_of_the_custom_file_changes_nothing_until_its_lines_are_used(pack, tmp_path):
+    example = (ROOT / "resources" / "lbw-blocks.custom.yaml.example").read_text(encoding="utf-8")
+    shipped = lbw_blocks(pack, tmp_path, "")
+    assert lbw_blocks(pack, tmp_path, example) == shipped
+    assert lbw_blocks(pack, tmp_path, re.sub(r"^  # ", "  ", example, flags=re.M)) != shipped
 
 
 @pytest.mark.parametrize("spec,populated", [

@@ -1,0 +1,11 @@
+# Your own lines for lbw-blocks.yaml. Copy this file to lbw-blocks.custom.yaml in this folder, remove the # of the lines you want,
+# write the names of your model in them and restart ComfyUI. Any section of lbw-blocks.yaml can be here; that file says what each one means.
+# A key you give adds to its section or replaces the key of the same name there. A list you give adds its words to the list of the same name.
+# LoRA Block Info shows the stacks the pack finds with your lines and the IDs of their blocks.
+
+stacks:
+  # my_model.blocks: double            # the blocks of this stack have a text side and an image side
+  # my_model.context_refiner: none     # this stack stays with the base
+
+elements:
+  # cross: [my_cross_attention]        # .cross also picks the weights whose names have my_cross_attention
