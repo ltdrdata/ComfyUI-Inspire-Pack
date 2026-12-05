@@ -1,7 +1,7 @@
 {
   "id": "bfd6c846-4715-4f57-9cdf-d78afc1b4274",
   "revision": 0,
-  "last_node_id": 116,
+  "last_node_id": 117,
   "last_link_id": 0,
   "nodes": [
     {
@@ -1757,6 +1757,7 @@
         },
         {
           "name": "prompt_label",
+          "shape": 6,
           "type": "STRING",
           "links": null
         }
@@ -5636,6 +5637,53 @@
         "tag": "",
         "trigger": false
       }
+    },
+    {
+      "id": 117,
+      "type": "StackLBW //Inspire",
+      "pos": [
+        3766.1481933593786,
+        14170.000000000002
+      ],
+      "size": [
+        270.802734375,
+        102
+      ],
+      "flags": {},
+      "order": 116,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "prev_lbw_model",
+          "shape": 7,
+          "type": "LBW_MODEL",
+          "link": null
+        },
+        {
+          "name": "lbw_model",
+          "shape": 7,
+          "type": "LBW_MODEL",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LBW_MODEL",
+          "type": "LBW_MODEL",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "StackLBW //Inspire"
+      },
+      "widgets_values": [
+        1,
+        1
+      ],
+      "widgets_values_named": {
+        "strength_model": 1,
+        "strength_clip": 1
+      }
     }
   ],
   "links": [],
@@ -5645,8 +5693,8 @@
     "ds": {
       "scale": 1,
       "offset": [
-        -2586.5495605468786,
-        -13920.000000000002
+        -3451.5495605468786,
+        -13980.000000000002
       ]
     },
     "frontendVersion": "1.59.15"

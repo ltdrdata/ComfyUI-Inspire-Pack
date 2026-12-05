@@ -378,6 +378,212 @@ def test_create_hook_lbw_keeps_the_prev_hooks(pack, tiny, lora_file):
     assert_same_weights(hooked(tiny, nodes.CreateHookLBW.doit(second_lbw, 0.0, 0.0, prev_hooks=first)[0]), first_weights)
 
 
+@pytest.fixture
+def two_lbw_models(pack, tiny, lora_file, tmp_path):
+    import comfy.utils
+    comfy.utils.save_torch_file({name: torch.randn_like(value) for name, value in tiny.lora.items()}, str(tmp_path / "unit-other.safetensors"))
+    return make_lbw(pack, tiny, lora_file, "1,0,1,1,1,1,1,1,0.5,1,1,1,1,1,1,1,0"), make_lbw(pack, tiny, "unit-other.safetensors", HOOK_VECTOR)
+
+
+def chained(pack, tiny, first, second):
+    nodes = pack.lora_block_weight
+    return weights(*nodes.ApplyLBW.doit(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first), 0.3, 0.7, second))
+
+
+def stack(pack, lbw_model, strength_model, strength_clip, prev_lbw_model=None):
+    return pack.lora_block_weight.StackLBW.doit(strength_model, strength_clip, prev_lbw_model=prev_lbw_model, lbw_model=lbw_model)
+
+
+def stacked(pack, first, second):
+    return stack(pack, second, 0.3, 0.7, prev_lbw_model=stack(pack, first, 0.8, 0.5)[0])[0]
+
+
+def assert_equal_weights(got, expected):
+    assert got.keys() == expected.keys()
+    for key in expected:
+        assert torch.equal(got[key], expected[key]), key
+
+
+def test_stacked_lbw_models_apply_as_one_apply_lbw_after_the_other(pack, tiny, two_lbw_models):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    expected = chained(pack, tiny, first, second)
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, stacked(pack, first, second))), expected)
+    base, alone = weights(tiny.model, tiny.clip), weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.3, 0.7, second))
+    only_second, both = SD15_BLOCKS_IN_VECTOR_ORDER[0], SD15_BLOCKS_IN_VECTOR_ORDER[2]
+    assert torch.equal(expected[only_second], alone[only_second]) and not torch.equal(expected[only_second], base[only_second])
+    assert not torch.equal(expected[both], alone[both])
+
+
+def test_the_strengths_of_apply_lbw_scale_every_lora_of_a_stack(pack, tiny, two_lbw_models):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    halved = stack(pack, second, 0.6, 1.4, prev_lbw_model=stack(pack, first, 1.6, 1.0)[0])[0]
+    assert_same_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.5, 0.5, halved)), chained(pack, tiny, first, second))
+
+
+def test_a_stack_put_on_a_stack_keeps_the_order_and_multiplies_the_strengths(pack, tiny, two_lbw_models):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    inner = stack(pack, second, 0.6, 1.4, prev_lbw_model=stack(pack, first, 1.6, 1.0)[0])[0]
+    outer, = stack(pack, inner, 0.5, 0.5, prev_lbw_model=first)
+    model, clip = nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, first)
+    expected = weights(*nodes.ApplyLBW.doit(*nodes.ApplyLBW.doit(model, clip, 0.8, 0.5, first), 0.3, 0.7, second))
+    assert_same_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, outer)), expected)
+
+
+def test_a_saved_stack_applies_as_the_stack_it_was_saved_from(pack, tiny, two_lbw_models, lbw_folder):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    loaded = saved_and_loaded(pack, stacked(pack, first, second), lbw_folder)
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, loaded)), chained(pack, tiny, first, second))
+    again, = stack(pack, first, 1.0, 1.0, prev_lbw_model=loaded)
+    model, clip = nodes.ApplyLBW.doit(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first), 0.3, 0.7, second)
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, again)), weights(*nodes.ApplyLBW.doit(model, clip, 1.0, 1.0, first)))
+
+
+def test_an_lbw_model_put_on_a_stack_twice_is_saved_with_its_tensors_once(pack, tiny, two_lbw_models, lbw_folder):
+    from safetensors import safe_open
+    nodes = pack.lora_block_weight
+    first, _ = two_lbw_models
+    twice, = stack(pack, first, 0.3, 0.7, prev_lbw_model=first)
+    loaded = saved_and_loaded(pack, twice, lbw_folder)
+    expected = weights(*nodes.ApplyLBW.doit(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, first), 0.3, 0.7, first))
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, loaded)), expected)
+    (file,) = lbw_folder.iterdir()
+    with safe_open(file, framework="pt") as saved:
+        assert len(saved.keys()) == 2 * len(first["blocks"])
+
+
+def test_create_hook_lbw_patches_a_stack_as_apply_lbw(pack, tiny, two_lbw_models):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    hooks, = nodes.CreateHookLBW.doit(stacked(pack, first, second), 1.0, 1.0)
+    assert_same_weights(hooked(tiny, hooks), chained(pack, tiny, first, second))
+
+
+def test_a_lora_at_strength_zero_in_a_stack_gets_no_hook(pack, tiny, two_lbw_models):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    off, = stack(pack, second, 0.0, 0.0, prev_lbw_model=stack(pack, first, 0.8, 0.5)[0])
+    hooks, = nodes.CreateHookLBW.doit(off, 1.0, 1.0)
+    chained, = nodes.CreateHookLBW.doit(second, 0.0, 0.0, prev_hooks=nodes.CreateHookLBW.doit(first, 0.8, 0.5)[0])
+    assert len(hooks) == len(chained)
+    assert_same_weights(hooked(tiny, hooks), hooked(tiny, chained))
+
+
+def test_a_stack_node_without_lbw_model_passes_on_prev_lbw_model(pack, tiny, two_lbw_models):
+    first, second = two_lbw_models
+    kept, = stack(pack, None, 0.3, 0.7, prev_lbw_model=stack(pack, first, 0.8, 0.5)[0])
+    nodes = pack.lora_block_weight
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, kept)), weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first)))
+
+
+def make_on(pack, tiny, lora_file, vector, prev_lbw_model, bypass=False):
+    return pack.lora_block_weight.MakeLBW().doit(tiny.model, tiny.clip, lora_file, False, 0, 4.0, 1.0, "Preset", vector, bypass=bypass, prev_lbw_model=prev_lbw_model)[0]
+
+
+def test_make_lbw_puts_its_lora_on_prev_lbw_model(pack, tiny, two_lbw_models, lbw_folder):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    both = make_on(pack, tiny, "unit-other.safetensors", HOOK_VECTOR, first)
+    expected = weights(*nodes.ApplyLBW.doit(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first), 0.8, 0.5, second))
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, both)), expected)
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, saved_and_loaded(pack, both, lbw_folder))), expected)
+    assert set(first) == {"blocks", "muted"}
+
+
+def test_a_bypassed_make_lbw_gives_prev_lbw_model(pack, tiny, two_lbw_models):
+    first, _ = two_lbw_models
+    assert make_on(pack, tiny, "unit-other.safetensors", HOOK_VECTOR, first, bypass=True) is first
+
+
+def test_make_lbw_goes_on_a_stack_with_strengths(pack, tiny, two_lbw_models):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    both = make_on(pack, tiny, "unit-other.safetensors", HOOK_VECTOR, stack(pack, first, 0.8, 0.5)[0])
+    expected = weights(*nodes.ApplyLBW.doit(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first), 1.0, 1.0, second))
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, both)), expected)
+
+
+def test_load_lbw_puts_its_file_on_prev_lbw_model(pack, tiny, two_lbw_models, lbw_folder):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    nodes.SaveLBW().doit(second, "second")
+    (file,) = lbw_folder.iterdir()
+    both, = nodes.LoadLBW().doit(file.name, prev_lbw_model=first)
+    expected = weights(*nodes.ApplyLBW.doit(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first), 0.8, 0.5, second))
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, both)), expected)
+
+
+@pytest.mark.parametrize("node", ["MakeLBW", "LoadLBW", "StackLBW"])
+def test_the_first_lbw_input_of_a_node_is_prev_lbw_model(pack, lbw_folder, node):
+    inputs = getattr(pack.lora_block_weight, node).INPUT_TYPES()
+    assert [name for part in ("required", "optional") for name, kind in inputs.get(part, {}).items() if kind[0] == "LBW_MODEL"][0] == "prev_lbw_model"
+
+
+def test_a_stack_of_three_patches_in_the_order_they_were_stacked(pack, tiny, two_lbw_models, lora_file):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    third = make_lbw(pack, tiny, lora_file, ONES)
+    three = make_on(pack, tiny, lora_file, ONES, stack(pack, second, 0.3, 0.7, prev_lbw_model=first)[0])
+    model, _ = nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, three)
+    key = "diffusion_model." + SD15_BLOCKS_IN_VECTOR_ORDER[2] + ".weight"
+    assert [entry[1] for entry in model.patches[key]] == [first["blocks"][key][0], second["blocks"][key][0], three["layers"][2]["blocks"][key][0]]
+    assert [entry[0] for entry in model.patches[key]] == [first["blocks"][key][1], 0.3 * second["blocks"][key][1], third["blocks"][key][1]]
+
+
+def test_putting_a_lora_on_an_lbw_model_leaves_that_model_as_it_was(pack, tiny, two_lbw_models, lbw_folder):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    alone = weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first))
+    nodes.SaveLBW().doit(second, "second")
+    (file,) = lbw_folder.iterdir()
+    make = nodes.MakeLBW()
+    for put in (lambda: make.doit(tiny.model, tiny.clip, "unit-other.safetensors", False, 0, 4.0, 1.0, "Preset", HOOK_VECTOR, prev_lbw_model=first)[0],
+                lambda: nodes.LoadLBW().doit(file.name, prev_lbw_model=first)[0], lambda: stack(pack, second, 0.3, 0.7, prev_lbw_model=first)[0]):
+        once, again = put(), put()
+        assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, again)), weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, once)))
+        assert set(first) == {"blocks", "muted"}
+        assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first)), alone)
+
+
+def test_a_patch_applied_through_a_function_below_a_stack_stops_the_save_with_its_name(pack, two_lbw_models, lbw_folder):
+    import comfy.lora
+    import comfy.utils
+    first, _ = two_lbw_models
+    norm = {"norm_out.lora_up.weight": torch.randn(SIZE, RANK), "norm_out.lora_down.weight": torch.randn(RANK, SIZE)}
+    patches = comfy.lora.load_lora(norm, {"norm_out": ("diffusion_model.final_layer.adaLN_modulation.1.weight", None, comfy.utils.swap_scale_shift)})
+    below = {"blocks": {key: (patch, 1.0) for key, patch in patches.items()}, "muted": []}
+    with pytest.raises(ValueError, match="'diffusion_model.final_layer.adaLN_modulation.1.weight'.*'swap_scale_shift'"):
+        pack.lora_block_weight.SaveLBW().doit(stack(pack, first, 1.0, 1.0, prev_lbw_model=below)[0], "unit")
+    assert not any(lbw_folder.iterdir())
+
+
+def test_a_loaded_stack_saved_again_applies_the_same(pack, tiny, two_lbw_models, lbw_folder):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    loaded = saved_and_loaded(pack, stacked(pack, first, second), lbw_folder)
+    (file,) = lbw_folder.iterdir()
+    file.unlink()
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, saved_and_loaded(pack, loaded, lbw_folder))), chained(pack, tiny, first, second))
+
+
+def test_one_lora_is_saved_in_the_file_format_of_the_older_versions(pack, tiny, two_lbw_models, lbw_folder):
+    from safetensors import safe_open
+    first, second = two_lbw_models
+    pack.lora_block_weight.SaveLBW().doit(first, "one")
+    pack.lora_block_weight.SaveLBW().doit(stacked(pack, first, second), "two")
+    one, two = sorted(lbw_folder.iterdir())
+    with safe_open(one, framework="pt") as file:
+        metadata = file.metadata()
+    assert metadata["format"] == "Inspire LBW 1.0" and set(metadata) == {"format", "muted_blocks", "blocks", "prompt"}
+    assert isinstance(json.loads(metadata["blocks"]), dict)
+    with safe_open(two, framework="pt") as file:
+        metadata = file.metadata()
+    assert metadata["format"] == "Inspire LBW 2.0" and isinstance(json.loads(metadata["blocks"]), list)
+
+
 ZIMAGE = {"image_model": "lumina2", "patch_size": 2, "in_channels": 16, "dim": 8, "n_layers": 30, "n_heads": 1, "n_kv_heads": 1,
           "axes_dims": [4, 2, 2], "axes_lens": [8, 8, 8], "cap_feat_dim": 8, "qk_norm": True, "z_image_modulation": True, "multiple_of": 4}
 ZIMAGE_LORA_LAYER = ["attention.to_q", "attention.to_k", "attention.to_v", "attention.to_out.0", "feed_forward.w1"]
