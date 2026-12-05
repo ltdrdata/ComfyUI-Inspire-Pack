@@ -41,6 +41,14 @@ rules:
     - [_x, _y]                      # Mochi
     - [mlpX, mlpC]                  # AuraFlow
 
+# What the blocks of each role are and which models have them. The warning of a % line says it of a name that this model has no block for.
+roles:
+  in: the input blocks of a UNet (SD1.5, SDXL and the like)
+  mid: the middle blocks of a UNet (SD1.5, SDXL and the like)
+  out: the output blocks of a UNet (SD1.5, SDXL and the like)
+  double: the two-stream blocks, with a text side and an image side, of a model such as FLUX or SD3
+  single: the one-stream blocks of a transformer, such as the single blocks of FLUX or the layers of Z-Image
+
 # The words an element of a % line looks for in the names of the weights of a block, such as .cross in all.cross=0.5.
 # Any other element is itself the word. A word that starts with a dot is the start of a part of the name, one that ends with a dot the end of one.
 # text and image pick only in a double block: text the weights with a text word, image the others.

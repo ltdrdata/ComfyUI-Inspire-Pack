@@ -15,12 +15,21 @@ from safetensors.torch import safe_open
 import ast
 import logging
 
+from comfy_execution.utils import get_executing_context
 from server import PromptServer
 from .libs import utils
 
 
 model_path = folder_paths.models_dir
 utils.add_folder_path_and_extensions("lbw_models", [os.path.join(model_path, "lbw_models")], {'.safetensors'})
+
+
+def warn_on_node(notes, lora):
+    logging.warning(f"[Inspire Pack] LoRA Block Weight: {'; '.join(short for short, _ in notes)}")
+    context = get_executing_context()
+    if context is not None:
+        PromptServer.instance.send_sync("inspire-lbw-warning", {"node_id": context.node_id, "notes": [{"short": short, "why": why} for short, why in notes], "lora": lora},
+                                        PromptServer.instance.client_id)
 
 
 def is_numeric_string(input_str):
@@ -60,7 +69,8 @@ def load_lbw_blocks(folder):
                 "rules": ("a list of words for block, outside, double or single, or a list of pairs of words for two_streams",
                           lambda key, value: key in word_rules and words(value)
                           or key == "two_streams" and isinstance(value, list) and all(words(pair) and len(pair) == 2 for pair in value)),
-                "elements": ("a list of words", lambda key, value: words(value))}
+                "elements": ("a list of words", lambda key, value: words(value)),
+                "roles": ("a sentence for in, mid, out, double or single", lambda key, value: key in ROLES and isinstance(value, str))}
 
     def read(path):
         try:
@@ -172,6 +182,78 @@ def block_id(layout, stack, number):
     role = next(role for name, role, _ in layout if name == stack)
     label = LBW_BLOCKS["well_known"][stack]["label"] if stack in LBW_BLOCKS["well_known"] else role.upper()
     return f"{label}{stack_starts(layout, (role,))[0][stack] + number}"
+
+
+def id_at(layout, roles, place):
+    start, _ = stack_starts(layout, roles)
+    stack = next(stack for stack, role, count in layout if role in roles and start[stack] <= place < start[stack] + count)
+    return block_id(layout, stack, place - start[stack])
+
+
+def shown(values):
+    return str(values[0]) if len(set(values)) == 1 else ' '.join(map(str, values))
+
+
+def counted(n, word):
+    if n != 1:
+        word = word[:-1] + "ies" if word.endswith("y") else word + "s"
+    return f"{n} {word}"
+
+
+def from_to(first, last):
+    return f"{first}" if first == last else f"{first} to {last}"
+
+
+def listed(words, last="and"):
+    return f" {last} ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
+
+
+def left_out(vector, entries, blocks):
+    return (f"{vector} has {counted(entries, 'entry')}, the base and {counted(entries - 1, 'block')}, and this LoRA has {counted(blocks, 'block')}. "
+            f"The node used the first {blocks + 1} and left out {from_to(blocks + 2, entries)}.")
+
+
+def why_no_block(layout, target, name, roles, ids, nth_of_lora, lo, hi):
+    if not layout:
+        return "this model has no blocks in its body for a % line to pick"
+    start, total = stack_starts(layout, roles)
+    if not start:
+        body = {}
+        for _, role, count in layout:
+            body[role] = body.get(role, 0) + count
+        have = [role.upper() if name.isupper() else role for role in body]
+        return (f"{name} stands for {LBW_BLOCKS['roles'].get(roles[0], f'the {roles[0]} blocks')}, and this model has none: its body is {listed([f'{count} {role}' for role, count in body.items()])} blocks. "
+                f"Here use {listed(have, 'or')}, or all, which works on every model, also in parts such as all1of2")
+    model = from_to(id_at(layout, roles, 0), id_at(layout, roles, total - 1))
+    if not ids:
+        return f"the model has {counted(total, f'{name} block')}, {model}, and this LoRA changes none of them"
+    if nth_of_lora:
+        return f"this LoRA changes {counted(len(ids), f'{name} block')}, {', '.join(ids)}, and {name} counts them from 1 to {len(ids)}"
+    if lo >= total:
+        return f"{target} is past the {name} blocks of the model, {model}"
+    return f"of the {name} blocks this LoRA changes {', '.join(ids)}, and none in {from_to(id_at(layout, roles, lo), id_at(layout, roles, min(hi, total) - 1))}"
+
+
+def why_no_weight(layout, blocks, names, element, target, picked):
+    roles = {stack: role for stack, role, _ in layout}
+    two_stream = element in ("text", "image")
+    looked = [i for i in picked if roles[blocks[i][0][0]] == "double"] if two_stream else picked
+    if not looked:
+        kinds = listed(list(dict.fromkeys(roles[blocks[i][0][0]] for i in picked)))
+        return f".{element} needs a two-stream block, with a text side and an image side, and the blocks {target} picks here are {kinds} blocks."
+    if element == "image":
+        how = f"picks the weights of a two-stream block whose names hold none of {', '.join(LBW_BLOCKS['elements'].get('text', ()))}"
+    else:
+        how = f"looks for {', '.join(LBW_BLOCKS['elements'].get(element, (element,)))} in the names of the weights"
+    return f".{element} {how}. The weights of {block_id(layout, *blocks[looked[0]][0])}, the first block it looked in, are {', '.join(names[looked[0]])}."
+
+
+def lora_structure(layout, blocks, applied_blocks, entries, base_weights, base_value):
+    return {"stacks": [{"title": LBW_BLOCKS["well_known"][stack]["title"] if stack in LBW_BLOCKS["well_known"] else stack, "role": role, "model_blocks": count,
+                        "blocks": [{"id": block_id(layout, stack, number), "entry": i + FIRST_BLOCK_ENTRY if i + FIRST_BLOCK_ENTRY <= entries else None, "weights": len(patches), "value": shown(applied_blocks[i])}
+                                   for i, ((name, number), patches) in enumerate(blocks) if name == stack]}
+                       for stack, role, count in layout],
+            "base": {"weights": base_weights, "value": str(base_value)}}
 
 
 def picks_weight(element, role, name):
@@ -385,7 +467,9 @@ class LoraLoaderBlockWeight:
                 item = item.strip()
                 if presets.get(item, "").startswith("%"):
                     if item in chain:
-                        notes.append(f"the preset {item} leads back to itself")
+                        loop = chain[chain.index(item):] + [item]
+                        notes.append((f"the preset {item} leads back to itself",
+                                      f"{', '.join(f'{a} uses {b}' for a, b in zip(loop, loop[1:]))}. The node skipped {item} the second time and applied the other items."))
                     else:
                         yield from expand(presets[item][1:], chain + [item])
                 elif item:
@@ -412,25 +496,34 @@ class LoraLoaderBlockWeight:
             target, equals, value = item.partition("=")
             if not equals:
                 vector = presets.get(item, "").split(",")
-                if item not in presets or not LoraLoaderBlockWeight.validate(vector):
-                    not_read.append(item)
+                if item not in presets:
+                    not_read.append((item, "it has no = and is not the name of a preset"))
+                    continue
+                if not LoraLoaderBlockWeight.validate(vector):
+                    not_read.append((item, f"the preset is not a block vector: {presets[item]}"))
                     continue
                 preset_base, entries = vector[0].strip(), vector[1:]
                 if len(entries) > len(blocks):
-                    notes.append(f"used {len(blocks) + 1} of {len(vector)} entries of {item}")
+                    notes.append((f"used {len(blocks) + 1} of {len(vector)} entries of {item}", left_out(item, len(vector), len(blocks))))
                 for i, block_values in enumerate(values):
                     entry = entries[min(i, len(entries) - 1)].split() if entries else block_values
                     values[i] = [entry[min(k, len(entry) - 1)] for k in range(len(block_values))]
                 continue
 
-            if target in ("default", "base") and NUMBER.fullmatch(value):
+            if target in ("default", "base"):
+                if not NUMBER.fullmatch(value):
+                    not_read.append((item, f"{target} takes a number of 0 or more"))
                 continue
 
             match = TARGET.fullmatch(target)
             bracket = re.fullmatch(r"(~?)\[(.*)\]", value)
             entries = [[value]] if bracket is None else [entry.split() for entry in bracket[2].split(",")]
-            if match is None or match["name"] not in picks or not all(entry and all(NUMBER.fullmatch(v) for v in entry) for entry in entries):
-                not_read.append(item)
+            if match is None or match["name"] not in picks:
+                not_read.append((item, f"'{target}' is none of the names {listed(list(picks) + ['default', 'base'], 'or')}, alone or with a number, "
+                                       f"a range such as 3-5 or a part such as 2of3, and an element after a dot"))
+                continue
+            if not all(entry and all(NUMBER.fullmatch(v) for v in entry) for entry in entries):
+                not_read.append((item, f"'{value}' is not a number of 0 or more, nor such numbers in [ ] or ~[ ]"))
                 continue
             entries = [[str(float(v)) for v in entry] for entry in entries]
             stretched = bracket is not None and bracket[1] == "~"
@@ -439,9 +532,10 @@ class LoraLoaderBlockWeight:
             start, total = stack_starts(layout, picks[name])
             mine = [(i, start[stack] + number) for i, ((stack, number), _) in enumerate(blocks) if stack in start]
             nth_of_lora = first is not None and parts is None and name.islower()
+            lo = hi = None
             if nth_of_lora:
-                mine = mine[max(int(first), 1) - 1:int(last or first)]
-                picked = [(i, at, len(mine)) for at, (i, _) in enumerate(mine)]
+                nth = mine[max(int(first), 1) - 1:int(last or first)]
+                picked = [(i, at, len(nth)) for at, (i, _) in enumerate(nth)]
             else:
                 if first is None:
                     lo, hi = 0, total
@@ -452,7 +546,7 @@ class LoraLoaderBlockWeight:
                 picked = [(i, place - lo, hi - lo) for i, place in mine if lo <= place < hi]
 
             if not picked:
-                no_block.append(item)
+                no_block.append((item, why_no_block(layout, target.partition(".")[0], name, picks[name], [block_id(layout, *blocks[i][0]) for i, _ in mine], nth_of_lora, lo, hi)))
                 continue
 
             found = False
@@ -464,20 +558,25 @@ class LoraLoaderBlockWeight:
                 for n, k in enumerate(weights):
                     values[i][k] = entry[min(n, len(entry) - 1)]
                 if len(entry) > len(weights) > 0:
-                    too_many.append(block_id(layout, stack, number))
+                    of_element = f" that .{element} picks" if element else ""
+                    too_many.append((block_id(layout, stack, number), f"{counted(len(weights), 'sub-block')}{of_element} and {counted(len(entry), 'value')}; the node used the first {len(weights)}"))
                 found = found or bool(weights)
 
             if not found:
-                notes.append(f"no weight for .{element} in {target.partition('.')[0]}")
+                notes.append((f"no weight for .{element} in {target.partition('.')[0]}",
+                              why_no_weight(layout, blocks, names, element, target.partition('.')[0], [i for i, _, _ in picked])))
             if not stretched and len(entries) > len(picked):
-                notes.append(f"used {len(picked)} of {len(entries)} entries of {target}")
+                notes.append((f"used {len(picked)} of {len(entries)} entries of {target}",
+                              f"{target} picks {counted(len(picked), 'block')} of this LoRA and has {counted(len(entries), 'entry')} in [ ], one for each block in turn. "
+                              f"The node used the first {len(picked)} and left out {from_to(len(picked) + 1, len(entries))}."))
             if too_many:
-                notes.append(f"more values than sub-blocks in {', '.join(too_many)}")
+                notes.append((f"more values than sub-blocks in {', '.join(block for block, _ in too_many)}", "\n".join(f"{block}: {why}." for block, why in too_many)))
 
         if no_block:
-            notes.append(f"the LoRA has no block for {', '.join(no_block)}")
+            notes.append((f"the LoRA has no block for {', '.join(item for item, _ in no_block)}",
+                          "\n".join(f"{item}: {why}." for item, why in no_block) + "\nThe node applied the other items."))
         if not_read:
-            notes.append(f"not read: {', '.join(not_read)}")
+            notes.append((f"not read: {', '.join(item for item, _ in not_read)}", "\n".join(f"{item}: {why}." for item, why in not_read) + "\nThe node applied the other items."))
 
         base = given.get("base", preset_base or given.get("default", "1"))
         return ",".join([base] + [block_values[0] if len(set(block_values)) == 1 else " ".join(block_values) for block_values in values])
@@ -513,6 +612,8 @@ class LoraLoaderBlockWeight:
         np.random.seed(seed % (2**31))
         populated_blocks = []
         block_values = None
+        values_given = []
+        applied_blocks = []
         ratios = []
         ratio = 1.0
         vector_i = 1
@@ -523,8 +624,12 @@ class LoraLoaderBlockWeight:
         muted_weights = []
 
         for block, k, v in ((block, k, v) for block, patches in blocks for k, v in patches):
+            if last_block != block:
+                applied_blocks.append([])
+
             if last_block != block and len(vector) > vector_i:
                 ratios = LoraLoaderBlockWeight.convert_vector_value(A, B, vector[vector_i].strip())
+                values_given.append(len(ratios))
                 ratio = ratios.pop(0)
 
                 if inverse:
@@ -554,14 +659,14 @@ class LoraLoaderBlockWeight:
 
             if block_values is not None:
                 block_values.append(LoraLoaderBlockWeight.norm_value(populated_ratio))
+            applied_blocks[-1].append(LoraLoaderBlockWeight.norm_value(populated_ratio))
 
             if populated_ratio != 0:
                 block_weights[k] = v, populated_ratio
             else:
                 muted_weights.append(k)
 
-        # a block shows one value when its sub-blocks got the same value, else the value of each sub-block
-        populated_vector_list = [values[0] if len(set(values)) == 1 else ' '.join(map(str, values)) for values in populated_blocks]
+        populated_vector_list = [shown(values) for values in populated_blocks]
 
         # prepare base patch
         ratios = LoraLoaderBlockWeight.convert_vector_value(A, B, vector[0].strip())
@@ -580,8 +685,25 @@ class LoraLoaderBlockWeight:
             else:
                 muted_weights.append(k)
 
+        if len(vector) - 1 > len(blocks):
+            notes.append((f"used {len(blocks) + 1} of {len(vector)} entries: the LoRA has {len(blocks)} blocks", left_out("The vector", len(vector), len(blocks))))
+        elif len(vector) == 1 and blocks:
+            notes.append((f"no entry for the {len(blocks)} blocks: they get 1",
+                          f"This LoRA has {counted(len(blocks), 'block')}, and the vector has the base entry alone: no block has an entry, and each gets {shown(applied_blocks[0])}."))
+        elif len(vector) - 1 < len(blocks):
+            notes.append((f"the last entry weights {len(blocks) - len(vector) + 1} more blocks: {len(vector)} entries for the base and {len(blocks)} blocks",
+                          f"The vector has {counted(len(vector), 'entry')}, the base and {counted(len(vector) - 1, 'block')}, and this LoRA has {counted(len(blocks), 'block')}. "
+                          f"The last entry, {vector[-1].strip()}, weights {block_id(layout, *blocks[len(vector) - 2][0])} and also the "
+                          f"{counted(len(blocks) - len(vector) + 1, 'block')} after it: {from_to(block_id(layout, *blocks[len(vector) - 1][0]), block_id(layout, *blocks[-1][0]))}."))
+
+        too_many = [i for i, values in enumerate(populated_blocks) if values_given[i] > len(values)]
+        if too_many:
+            notes.append((f"more values than sub-blocks in entry {', '.join(str(i + FIRST_BLOCK_ENTRY) for i in too_many)}",
+                          "\n".join(f"entry {i + FIRST_BLOCK_ENTRY}: {counted(values_given[i], 'value')} for {block_id(layout, *blocks[i][0])}, which has "
+                                    f"{counted(len(populated_blocks[i]), 'sub-block')}; it used the first {len(populated_blocks[i])}." for i in too_many)))
+
         if notes:
-            logging.warning(f"[Inspire Pack] LoRA Block Weight: {'; '.join(notes)}")
+            warn_on_node(notes, lora_structure(layout, blocks, applied_blocks, len(vector), len(others), populated_vector_list[0]))
 
         populated_vector = ','.join(map(str, populated_vector_list))
         return block_weights, muted_weights, populated_vector
