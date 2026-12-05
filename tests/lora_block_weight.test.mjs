@@ -32,6 +32,8 @@ for (const type of ['LoraLoaderBlockWeight //Inspire', 'MakeLBW //Inspire']) {
         assert.equal(widget(node, 'preset').value, preset('SD-INS'));
         pick(node, preset('SDXL-OUTALL'));
         assert.equal(widget(node, 'block_vector').value, '1,0,0,0,0,0,1,1,1,1,1,1');
+        pick(node, preset('ALL-BACK-HALF'));
+        assert.equal(widget(node, 'block_vector').value, '%default=0, base=1, all2of2=1');
     });
 
     test(`${type}: the lora list shows the loras of the chosen folder`, async () => {
@@ -49,7 +51,9 @@ test('XY input: a picked preset adds a line of the vector and the preset name as
     const node = await create('XY Input: Lora Block Weight //Inspire', { block_vectors: '' });
     pick(node, preset('SD-ALL'));
     pick(node, preset('SD-NONE'));
-    assert.equal(widget(node, 'block_vectors').value, `${preset('SD-ALL')}/SD-ALL\n${preset('SD-NONE')}/SD-NONE`);
+    pick(node, preset('DOUBLE-ALL'));
+    assert.equal(widget(node, 'block_vectors').value,
+                 `${preset('SD-ALL')}/SD-ALL\n${preset('SD-NONE')}/SD-NONE\nDOUBLE-ALL:%default=0, base=1, double=1/DOUBLE-ALL`);
 });
 
 test('XY input: a test preset writes one line for each block with A in that block', async () => {

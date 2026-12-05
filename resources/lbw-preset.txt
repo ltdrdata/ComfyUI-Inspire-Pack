@@ -43,6 +43,16 @@ ZIMAGE-ALL:1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
 ZIMAGE-1to10:1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 ZIMAGE-11to20:1,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,0,0,0,0
 ZIMAGE-21to30:1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1
+ALL-FRONT-HALF:%default=0, base=1, all1of2=1
+ALL-BACK-HALF:%default=0, base=1, all2of2=1
+ALL-1of3:%default=0, base=1, all1of3=1
+ALL-2of3:%default=0, base=1, all2of3=1
+ALL-3of3:%default=0, base=1, all3of3=1
+IN-ALL:%default=0, base=1, in=1
+MID-ALL:%default=0, base=1, mid=1
+OUT-ALL:%default=0, base=1, out=1
+DOUBLE-ALL:%default=0, base=1, double=1
+SINGLE-ALL:%default=0, base=1, single=1
 @SD-FULL-TEST:17
 @SD-BLOCK1-TEST:17,12,1
 @SD-BLOCK2-TEST:17,12,2
