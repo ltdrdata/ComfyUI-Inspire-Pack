@@ -155,12 +155,90 @@ test('the prompt goes to the server with the widget indices of every seed, sampl
     });
 });
 
-test('a seed widget converted to an input is left out of the indices', async () => {
+function linkedFromAnotherNode(node, name) {
+    node.inputs = [...node.inputs ?? [], { name, widget: { name }, link: 77 }];
+}
+
+test('a seed linked from another node is left out of the indices', async () => {
     const nodes = graph();
-    nodes[3].widgets[0].type = 'converted-widget';
+    linkedFromAnotherNode(nodes[3], 'seed');
     const { api, queued } = await page(nodes);
     await api.queuePrompt(0, { output: {}, workflow: {} });
     assert.deepEqual(queued[0][1].workflow.widget_idx_map[3], { sampler_name: 4, scheduler: 5 });
+});
+
+test('a sampler and a scheduler linked from another node are left out of the indices', async () => {
+    const nodes = graph();
+    linkedFromAnotherNode(nodes[3], 'sampler_name');
+    linkedFromAnotherNode(nodes[3], 'scheduler');
+    const { api, queued } = await page(nodes);
+    await api.queuePrompt(0, { output: {}, workflow: {} });
+    assert.deepEqual(queued[0][1].workflow.widget_idx_map[3], { seed: 0 });
+});
+
+test('inside a subgraph a seed linked from the node beside it is left out, the promoted one stays', async () => {
+    const nodes = inner();
+    const graph = subgraph(nodes, { 5: 'seed_1' });
+    nodes[4].inputs.push({ name: 'seed', widget: { name: 'seed' }, link: 77 });
+    const { api, queued } = await page({ 8: host(graph, { seed_1: 3 }) });
+    await api.queuePrompt(0, { output: {}, workflow: {} });
+    const { widget_idx_map } = queued[0][1].workflow;
+    assert.deepEqual(widget_idx_map['8:4'], { sampler_name: 4, scheduler: 5 });
+    assert.deepEqual(widget_idx_map['8:5'], { seed: 0, sampler_name: 4, scheduler: 5, promoted_seed: [['8', 0]] });
+});
+
+test('a promoted seed whose widget on the subgraph node is linked from another node is left out', async () => {
+    const nodes = inner();
+    const root = { 8: host(subgraph(nodes, { 5: 'seed_1' }), { seed_1: 3 }) };
+    root[8].inputs[0].link = 77;
+    const { api, queued } = await page(root);
+    await api.queuePrompt(0, { output: {}, workflow: {} });
+    assert.deepEqual(queued[0][1].workflow.widget_idx_map['8:5'], { sampler_name: 4, scheduler: 5 });
+});
+
+test('the seeds of Global Seed stay in the widgets after the page has applied control_after_generate', async () => {
+    const nodes = graph();
+    const { app, api } = await page(nodes);
+    api.dispatch('inspire-global-seed', { value: 101, seed_map: { 3: 101 } });
+    nodes[3].widgets[0].value = 4242;
+    const drawn = app.canvas.dirty;
+    api.dispatch('promptQueued', { number: 0, batchCount: 1 });
+    assert.equal(value(nodes[3], 'seed'), 101);
+    assert.equal(value(nodes[1], 'value'), 101);
+    assert.equal(value(nodes[1], 'last_seed'), 100);
+    assert.ok(app.canvas.dirty > drawn, 'the canvas is drawn again with the seed');
+});
+
+test('after a batch the widgets show the seeds of its last prompt, on a subgraph node too', async () => {
+    const nodes = inner();
+    const root = { 8: host(subgraph(nodes, { 4: 'seed' }), { seed: 2 }) };
+    const { api } = await page(root);
+    api.dispatch('inspire-global-seed', { value: 201, seed_map: { '8:4': 201 } });
+    api.dispatch('inspire-global-seed', { value: 202, seed_map: { '8:4': 202 } });
+    root[8].widgets[0].value = 4242;
+    nodes[4].widgets[0].value = 4242;
+    api.dispatch('promptQueued', { number: 0, batchCount: 2 });
+    assert.deepEqual([value(root[8], 'seed'), value(nodes[4], 'seed')], [202, 202]);
+});
+
+test('the seeds of a prompt that the server refused are not written after a later prompt without Global Seed', async () => {
+    const nodes = graph();
+    const { api } = await page(nodes);
+    api.dispatch('inspire-global-seed', { value: 101, seed_map: { 3: 101 } });
+    await api.queuePrompt(0, { output: { 3: { class_type: 'KSampler //Inspire' } }, workflow: {} });
+    nodes[3].widgets[0].value = 4242;
+    api.dispatch('promptQueued', { number: 0, batchCount: 1 });
+    assert.equal(value(nodes[3], 'seed'), 4242);
+});
+
+test('a prompt that got no seed from Global Seed leaves the widgets to their own control_after_generate', async () => {
+    const nodes = graph();
+    const { api } = await page(nodes);
+    api.dispatch('inspire-global-seed', { value: 101, seed_map: { 3: 101 } });
+    api.dispatch('promptQueued', { number: 0, batchCount: 1 });
+    nodes[3].widgets[0].value = 4242;
+    api.dispatch('promptQueued', { number: 0, batchCount: 1 });
+    assert.equal(value(nodes[3], 'seed'), 4242);
 });
 
 test('with a Global Seed in the prompt the next prompt waits for the seeds of the server', async () => {

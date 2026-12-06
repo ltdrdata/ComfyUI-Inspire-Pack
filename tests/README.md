@@ -50,7 +50,7 @@ node --test tests/*.test.mjs
 
 | File | What it checks |
 | --- | --- |
-| `seed.test.mjs` | `seed.js` writes the seeds the server sent; `prompt.js` sends the widget indices of seeds, samplers and schedulers and holds the next prompt until the seeds have come |
+| `seed.test.mjs` | `seed.js` writes the seeds the server sent and writes them again after the page has applied `control_after_generate`; `prompt.js` sends the widget indices of seeds, samplers and schedulers, leaves out a widget linked from another node, and holds the next prompt until the seeds have come |
 | `prompt.test.mjs` | The LoRA, wildcard and preset combos that add a pick to a text, in both renderers; the mode widget; the Seed Explorer button |
 | `lora_block_weight.test.mjs` | The preset combo fills `block_vector`, also with a `%` line, the category filter of the LoRA list, the test presets of the XY input |
 | `lbw_warning.test.mjs` | The mark of LoRA Block Weight: a bubble with a short text and Details over the node, placed from the transform of the canvas; Details shows the file, the notes and the blocks of the LoRA; a new run takes the bubble away, a cached rerun shows it again, a node that runs again forgets it, the close button; a node in a subgraph shows while its graph is shown |
@@ -67,7 +67,7 @@ in use. `python -m pytest` leaves them out unless they are named:
 
 ```bash
 cd tests
-INSPIRE_E2E_BASE_URL=http://127.0.0.1:18188 INSPIRE_E2E_ARTIFACTS=/tmp/inspire-e2e python -m pytest test_e2e_widget_catalog.py test_e2e_ui.py test_e2e_cache_bridge.py test_e2e_load_image.py
+INSPIRE_E2E_BASE_URL=http://127.0.0.1:18188 INSPIRE_E2E_ARTIFACTS=/tmp/inspire-e2e python -m pytest test_e2e_widget_catalog.py test_e2e_ui.py test_e2e_cache_bridge.py test_e2e_load_image.py test_e2e_global_seed.py
 ```
 
 `test_e2e_widget_catalog.py` loads `workflows/all-inspire-nodes.json` and compares the widget names, order and values of
@@ -77,4 +77,6 @@ fixed reference: do not regenerate them from a running server. The server needs 
 [`docs/E2E_TEST_STRATEGY.md`](../docs/E2E_TEST_STRATEGY.md) has the setup and the way to add a node. `test_e2e_ui.py` checks the driver in `e2e_ui.py`
 against intercepted requests. `test_e2e_cache_bridge.py` runs Cache Bridge (Inspire) between Empty Image and Preview Image
 on the CPU. `test_e2e_load_image.py` uploads a picture with transparent pixels to Load Image (Inspire) and compares the
-colors of the IMAGE with the file. Screenshots and traces go to `INSPIRE_E2E_ARTIFACTS`.
+colors of the IMAGE with the file. `test_e2e_global_seed.py` runs Global Seed (Inspire) with Seed Logger (Inspire) and reads
+the seed of the run and the seed widget, also with the seed linked from a Primitive. Screenshots and traces go to
+`INSPIRE_E2E_ARTIFACTS`.
