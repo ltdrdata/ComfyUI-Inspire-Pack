@@ -14,6 +14,7 @@ import traceback
 import random
 import hashlib
 
+from comfy_execution.utils import get_executing_context
 from server import PromptServer
 from .libs import utils, common
 from . import image_util
@@ -958,7 +959,20 @@ class CompositeNoise:
         return (new_tensor,)
 
 
-list_counter_map = {}
+counts_of_running_prompt = {}
+
+
+def count_in_running_prompt(unique_id):
+    context = get_executing_context()
+    prompt_id = context.prompt_id if context is not None else None
+    if prompt_id not in counts_of_running_prompt:
+        counts_of_running_prompt.clear()
+        counts_of_running_prompt[prompt_id] = {}
+
+    counts = counts_of_running_prompt[prompt_id]
+    count = counts.get(unique_id, 0)
+    counts[unique_id] = count + 1
+    return count
 
 
 class ListCounter:
@@ -977,14 +991,7 @@ class ListCounter:
     CATEGORY = "InspirePack/Util"
 
     def doit(self, signal, base_value, unique_id):
-        if unique_id not in list_counter_map:
-            count = 0
-        else:
-            count = list_counter_map[unique_id]
-
-        list_counter_map[unique_id] = count + 1
-
-        return (count + base_value, )
+        return (count_in_running_prompt(unique_id) + base_value, )
 
 
 class CLIPTextEncodeWithWeight:
@@ -1033,15 +1040,8 @@ class RandomGeneratorForList:
     CATEGORY = "InspirePack/Util"
 
     def doit(self, signal, seed, unique_id):
-        if unique_id not in list_counter_map:
-            count = 0
-        else:
-            count = list_counter_map[unique_id]
-
-        list_counter_map[unique_id] = count + 1
-
         rn = random.Random()
-        rn.seed(seed + count)
+        rn.seed(seed + count_in_running_prompt(unique_id))
         new_seed = rn.randint(0, 1125899906842624)
 
         return (signal, new_seed)

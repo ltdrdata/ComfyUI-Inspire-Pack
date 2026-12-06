@@ -64,7 +64,7 @@ def pack(imported, monkeypatch):
     monkeypatch.setattr(backend, "cache_bridge_triggers", {})
     monkeypatch.setattr(common, "changed_cache", {})
     monkeypatch.setattr(common, "changed_count_cache", {})
-    monkeypatch.setattr(imported.prompt_support, "list_counter_map", {})
+    monkeypatch.setattr(imported.prompt_support, "counts_of_running_prompt", {})
     return SimpleNamespace(**vars(imported), prompt_server=standin, utils=utils)
 
 

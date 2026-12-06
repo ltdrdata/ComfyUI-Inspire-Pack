@@ -407,8 +407,6 @@ def clear_unused_node_changed_cache(json_data):
 
 
 def onprompt(json_data):
-    prompt_support.list_counter_map = {}
-
     is_changed, mode = prompt_seed_update(json_data)
     if is_changed:
         workflow_seed_update(json_data, mode)
