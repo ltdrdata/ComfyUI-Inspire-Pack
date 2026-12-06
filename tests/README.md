@@ -25,7 +25,7 @@ Importing the pack creates `resources/prompt-builder.yaml` from its example, as 
 
 | File | What it checks |
 | --- | --- |
-| `test_prompt_handlers.py` | The prompt handler, run as the server runs it: Global Seed in each mode and action, the wrap at the ends of the seed range, the workflow saved with the picture, a seed that comes from a link, Global Sampler, a scheduler the node does not offer, Load Image (Inspire) and Prompt Builder passing validation, List Counter and Random Generator for List starting again when a prompt runs, not when one is queued |
+| `test_prompt_handlers.py` | The prompt handler, run as the server runs it: Global Seed in each mode and action, the wrap at the ends of the seed range, a value above that range, the workflow saved with the picture by position and by name, Global Seed muted in it after an action "for each node", a seed that comes from a link, Global Sampler, a scheduler the node does not offer, Load Image (Inspire) and Prompt Builder passing validation, List Counter and Random Generator for List starting again when a prompt runs, not when one is queued |
 | `test_populate.py` | Wildcard Encode and Make Basic Pipe in populate, fixed and reproduce mode, with the wildcard code of the Impact Pack: the widget values of the workflow saved with the picture, the key the mode feedback reaches the page under, the message when Advanced CLIP Text Encode is missing |
 | `test_server_routes.py` | The HTTP routes of `inspire_server.py` through aiohttp's test client: Prompt Builder presets, the cache list, remove, clear and settings |
 | `test_noise.py` | RandomNoise (inspire) on the CPU against ComfyUI's RandomNoise, the batch seed modes, GPU noise where the torch device is not CUDA, the variation, the internal seed, Seed Explorer, its start noise from another device, Composite Noise on a square and on a longer destination, the start latent of KSampler Advanced Progress with a stand-in for its sampler, the tiles HyperTile (Inspire) splits into for a later run |
@@ -55,7 +55,7 @@ node --test tests/*.test.mjs
 | `lora_block_weight.test.mjs` | The preset combo fills `block_vector`, also with a `%` line, the category filter of the LoRA list, the test presets of the XY input |
 | `lbw_warning.test.mjs` | The mark of LoRA Block Weight: a bubble with a short text and Details over the node, placed from the transform of the canvas; Details shows the file, the notes and the blocks of the LoRA; a new run takes the bubble away, a cached rerun shows it again, a node that runs again forgets it, the close button; a node in a subgraph shows while its graph is shown |
 | `inspire_flex.test.mjs` | The outputs the batch splitters grow and the inputs and multipliers of Concat Conditionings with Multiplier, also when a load or a paste links its inputs and brings back its multipliers |
-| `common.test.mjs` | The feedback of the server reaches the widget and the output it names |
+| `common.test.mjs` | The feedback of the server reaches the widget and the output it names, Seed Logger adds a seed at the top of the box that the page shows |
 | `image_util.test.mjs` | Load Image (Inspire) keeps the picture of a loaded workflow or of a Clipspace paste when the page shows the file named in `image`, and takes the file of a pick, an upload or a MaskEditor save; the copy is the one that keeps the colors of transparent pixels, and the copy of a 2D canvas where the page cannot make it |
 | `regional.test.mjs` | The numbered inputs of Apply Regional IPAdapters and Apply Regional Adapters: a free input after each linked entry, an unlinked entry goes away, unlinking the pipe, the model or a prompt keeps its input |
 | `inspire_backend.test.mjs` | The Remove Key button of Show Cached Info asks the server for the key its box holds, with the characters of the key encoded |
@@ -78,5 +78,6 @@ fixed reference: do not regenerate them from a running server. The server needs 
 against intercepted requests. `test_e2e_cache_bridge.py` runs Cache Bridge (Inspire) between Empty Image and Preview Image
 on the CPU. `test_e2e_load_image.py` uploads a picture with transparent pixels to Load Image (Inspire) and compares the
 colors of the IMAGE with the file. `test_e2e_global_seed.py` runs Global Seed (Inspire) with Seed Logger (Inspire) and reads
-the seed of the run and the seed widget, also with the seed linked from a Primitive. Screenshots and traces go to
+the seed of the run and the seed widget, also with the seed linked from a Primitive, runs the workflow of a run for each node
+again, and reads the box of Seed Logger after a batch of three prompts. Screenshots and traces go to
 `INSPIRE_E2E_ARTIFACTS`.

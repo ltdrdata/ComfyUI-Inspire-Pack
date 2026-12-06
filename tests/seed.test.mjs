@@ -136,8 +136,8 @@ test('the prompt tells the server which widgets of the subgraph nodes show a pro
     await api.queuePrompt(0, { output: {}, workflow: {} });
     const { widget_idx_map } = queued[0][1].workflow;
     assert.deepEqual(widget_idx_map['8:4'], { seed: 0, sampler_name: 4, scheduler: 5 });
-    assert.deepEqual(widget_idx_map['8:5'], { seed: 0, sampler_name: 4, scheduler: 5, promoted_seed: [['8', 0]] });
-    assert.deepEqual(widget_idx_map['9:5'].promoted_seed, [['9', 0]]);
+    assert.deepEqual(widget_idx_map['8:5'], { seed: 0, sampler_name: 4, scheduler: 5, promoted_seed: [['8', 0, 'seed_1']] });
+    assert.deepEqual(widget_idx_map['9:5'].promoted_seed, [['9', 0, 'seed_1']]);
 });
 
 test('the prompt goes to the server with the widget indices of every seed, sampler and scheduler', async () => {
@@ -184,7 +184,7 @@ test('inside a subgraph a seed linked from the node beside it is left out, the p
     await api.queuePrompt(0, { output: {}, workflow: {} });
     const { widget_idx_map } = queued[0][1].workflow;
     assert.deepEqual(widget_idx_map['8:4'], { sampler_name: 4, scheduler: 5 });
-    assert.deepEqual(widget_idx_map['8:5'], { seed: 0, sampler_name: 4, scheduler: 5, promoted_seed: [['8', 0]] });
+    assert.deepEqual(widget_idx_map['8:5'], { seed: 0, sampler_name: 4, scheduler: 5, promoted_seed: [['8', 0, 'seed_1']] });
 });
 
 test('a promoted seed whose widget on the subgraph node is linked from another node is left out', async () => {

@@ -241,3 +241,8 @@ def test_prompt_extractor_from_dir_names_a_folder_that_is_missing_or_empty(pack,
         pack.prompt_support.PromptExtractorFromDir().doit(str(tmp_path / "missing"), 0, 0, False, "None", "6.text", "7.text", "", "12")
     with pytest.raises(FileNotFoundError, match="No files"):
         pack.prompt_support.PromptExtractorFromDir().doit(str(tmp_path), 0, 0, False, "None", "6.text", "7.text", "", "12")
+
+
+def test_seed_logger_reports_its_seed_and_leaves_the_box_to_the_page(pack):
+    pack.prompt_support.SeedLogger().doit(seed=103, seeds="101\n", limit=5, unique_id="7")
+    assert pack.prompt_server.sent == [("inspire-seed-logger", {"node_id": "7", "seed": 103, "limit": 5})]

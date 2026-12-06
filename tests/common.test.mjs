@@ -28,3 +28,20 @@ test('an output label of the server names the output', async () => {
     api.dispatch('inspire-node-output-label', { node_id: '5', output_idx: 1, label: 'unit label' });
     assert.deepEqual(node.outputs, [{ name: 'a' }, { name: 'b', label: 'unit label' }]);
 });
+
+test('Seed Logger writes the seed of a run at the top of the box that the page shows', async () => {
+    const logger = makeNode('SeedLogger //Inspire', { seeds: '102\n101' });
+    const inside = makeNode('SeedLogger //Inspire', { seeds: '' });
+    const api = await page({ 3: logger, 8: { subgraph: { _nodes_by_id: { 4: inside } } } });
+
+    api.dispatch('inspire-seed-logger', { node_id: '3', seed: 103, limit: 5 });
+    assert.equal(widget(logger, 'seeds').value, '103\n102\n101');
+    api.dispatch('inspire-seed-logger', { node_id: '3', seed: 104, limit: 2 });
+    assert.equal(widget(logger, 'seeds').value, '104\n103');
+    api.dispatch('inspire-seed-logger', { node_id: '3', seed: 105, limit: 0 });
+    assert.equal(widget(logger, 'seeds').value, '105\n104\n103');
+
+    api.dispatch('inspire-seed-logger', { node_id: '8:4', seed: 7, limit: 5 });
+    assert.equal(widget(inside, 'seeds').value, '7');
+    api.dispatch('inspire-seed-logger', { node_id: '9', seed: 7, limit: 5 });
+});

@@ -13,8 +13,12 @@ def submit(pack, prompt, workflow=None):
     return pack.server.PromptServer.trigger_on_prompt(pack.prompt_server, data)
 
 
+def workflow_node(data, node_id):
+    return next(node for node in data["extra_data"]["extra_pnginfo"]["workflow"]["nodes"] if node["id"] == node_id)
+
+
 def saved(data, node_id):
-    return next(node for node in data["extra_data"]["extra_pnginfo"]["workflow"]["nodes"] if node["id"] == node_id)["widgets_values"]
+    return workflow_node(data, node_id)["widgets_values"]
 
 
 def events(pack, name):
@@ -92,6 +96,17 @@ def test_global_seed_wraps_around_at_the_ends_of_its_range(pack, value, action, 
     assert seeds(data) == used
 
 
+@pytest.mark.parametrize("action,used", [
+    ("increment", [5000000001] * 3),
+    ("increment for each node", [5000000001, 5000000002, 5000000003]),
+    ("decrement", [4999999999] * 3),
+])
+def test_global_seed_counts_on_from_a_value_above_the_range_that_it_goes_round_in(pack, action, used):
+    data = submit(pack, *seeded(5000000000, True, action))
+    assert seeds(data) == used
+    assert data["prompt"]["1"]["inputs"]["value"] == used[0]
+
+
 def test_global_seed_randomize_gives_one_new_value_to_all(pack):
     data = submit(pack, *seeded(100, True, "randomize"))
     used = seeds(data)
@@ -115,6 +130,16 @@ def test_the_workflow_saved_with_the_picture_reproduces_the_seed(pack, mode):
         assert saved(data, 1) == [101, True, "fixed", 100]
     else:
         assert saved(data, 1) == [100, False, "increment", "7"]
+    assert "mode" not in workflow_node(data, 1)
+
+
+@pytest.mark.parametrize("mode", [True, False])
+@pytest.mark.parametrize("action", ["increment for each node", "decrement for each node", "randomize for each node"])
+def test_the_workflow_saved_with_a_picture_of_a_run_for_each_node_holds_the_seeds_and_a_muted_global_seed(pack, mode, action):
+    data = submit(pack, *seeded(100, mode, action))
+    assert [saved(data, 3)[0], saved(data, 4)[0], saved(data, 5)[0]] == seeds(data)
+    assert workflow_node(data, 1)["mode"] == 2
+    assert saved(data, 1) == [100, mode, action, "7"]
 
 
 def test_a_seed_that_comes_from_a_link_stays_out_of_the_saved_workflow_and_of_the_page(pack):
@@ -147,7 +172,7 @@ def subgraphed(hosts):
         prompt[f"{host}:5"] = {"class_type": "KSampler", "inputs": {"seed": 3, "sampler_name": "euler", "scheduler": "normal"}}
         workflow["nodes"].append({"id": host, "type": INNER, "widgets_values": [3]})
         workflow["widget_idx_map"][f"{host}:4"] = {"seed": 0}
-        workflow["widget_idx_map"][f"{host}:5"] = {"seed": 0, "sampler_name": 4, "scheduler": 5, "promoted_seed": [[str(host), 0]]}
+        workflow["widget_idx_map"][f"{host}:5"] = {"seed": 0, "sampler_name": 4, "scheduler": 5, "promoted_seed": [[str(host), 0, "seed"]]}
     return prompt, workflow
 
 
@@ -165,6 +190,47 @@ def test_the_workflow_saved_with_the_picture_holds_a_promoted_seed_on_its_subgra
     assert events(pack, "inspire-global-seed")[0]["seed_map"] == used
 
 
+def with_values_by_name(prompt, workflow):
+    names = {GS: ["value", "mode", "action", "last_seed"], "RandomNoise": ["noise_seed", "control_after_generate"],
+             "KSampler": ["seed", "control_after_generate", "steps", "cfg", "sampler_name", "scheduler", "denoise"], INNER: ["seed"]}
+    definitions = [node for subgraph in workflow.get("definitions", {}).get("subgraphs", []) for node in subgraph["nodes"]]
+    for node in workflow["nodes"] + definitions:
+        if len(names.get(node["type"], [])) == len(node["widgets_values"]):
+            node["widgets_values_named"] = dict(zip(names[node["type"]], node["widgets_values"]))
+    return prompt, workflow
+
+
+def values_by_name(data, node_id):
+    return workflow_node(data, node_id)["widgets_values_named"]
+
+
+def test_the_workflow_saved_with_the_picture_holds_the_values_of_the_run_by_name_too(pack):
+    data = submit(pack, *with_values_by_name(*seeded(100, True, "increment")))
+    assert values_by_name(data, 1) == {"value": 101, "mode": True, "action": "fixed", "last_seed": 100}
+    assert (values_by_name(data, 3)["seed"], values_by_name(data, 4)["noise_seed"], values_by_name(data, 5)["seed"]) == (101, 101, 101)
+
+    data = submit(pack, *with_values_by_name(*subgraphed([8])))
+    assert values_by_name(data, 8) == {"seed": 102}
+    (inner,) = data["extra_data"]["extra_pnginfo"]["workflow"]["definitions"]["subgraphs"]
+    assert [node["widgets_values_named"]["seed"] for node in inner["nodes"] if node["type"] == "KSampler"] == [102]
+
+
+def test_a_page_loaded_before_the_server_was_updated_still_gets_its_promoted_seed_saved_by_position(pack):
+    prompt, workflow = with_values_by_name(*subgraphed([8]))
+    workflow["widget_idx_map"]["8:5"]["promoted_seed"] = [["8", 0]]
+    data = submit(pack, prompt, workflow)
+    assert saved(data, 8) == [102]
+    assert values_by_name(data, 8) == {"seed": 3}
+    assert events(pack, "inspire-global-seed")[0]["seed_map"] == {"8:4": 101, "8:5": 102}
+
+
+def test_the_workflow_saved_with_the_picture_holds_the_sampler_of_global_sampler_by_name_too(pack):
+    prompt, workflow = with_values_by_name(*seeded(100, True, "fixed"))
+    prompt["2"] = {"class_type": "GlobalSampler //Inspire", "inputs": {"sampler_name": "dpmpp_2m", "scheduler": "karras"}}
+    data = submit(pack, prompt, workflow)
+    assert (values_by_name(data, 3)["sampler_name"], values_by_name(data, 3)["scheduler"]) == ("dpmpp_2m", "karras")
+
+
 def test_two_subgraph_nodes_of_one_subgraph_each_save_their_own_seed(pack):
     data = submit(pack, *subgraphed([8, 9]))
     assert data["prompt"]["8:5"]["inputs"]["seed"] != data["prompt"]["9:5"]["inputs"]["seed"]
@@ -180,8 +246,8 @@ def test_a_seed_promoted_through_a_subgraph_inside_a_subgraph_is_saved_on_both_s
     host["widgets_values"] = [2, 3]
     workflow["nodes"].append({"id": 9, "type": OUTER, "widgets_values": [5555]})
     workflow["definitions"]["subgraphs"].append({"id": OUTER, "nodes": [host]})
-    workflow["widget_idx_map"] = {"9:8:4": {"seed": 0, "promoted_seed": [["9:8", 0], ["9", 0]]},
-                                  "9:8:5": {"seed": 0, "sampler_name": 4, "scheduler": 5, "promoted_seed": [["9:8", 1]]}}
+    workflow["widget_idx_map"] = {"9:8:4": {"seed": 0, "promoted_seed": [["9:8", 0, "seed"], ["9", 0, "seed"]]},
+                                  "9:8:5": {"seed": 0, "sampler_name": 4, "scheduler": 5, "promoted_seed": [["9:8", 1, "seed_1"]]}}
     data = submit(pack, prompt, workflow)
     assert (data["prompt"]["9:8:4"]["inputs"]["seed"], data["prompt"]["9:8:5"]["inputs"]["seed"]) == (101, 102)
     assert saved(data, 9) == [101]

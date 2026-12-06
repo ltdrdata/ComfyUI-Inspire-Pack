@@ -568,14 +568,8 @@ class SeedLogger:
     OUTPUT_NODE = True
 
     def doit(self, seed, seeds: str, limit, unique_id):
-
-        if limit > 0:
-            lines = seeds.split('\n')
-            res = str(seed) + '\n' + '\n'.join(lines[:limit-1])
-        else:
-            res = str(seed) + '\n' + seeds
-
-        PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": unique_id, "widget_name": "seeds", "type": "text", "data": res})
+        # seeds is the box as it was when the prompt was queued, so the page adds the seed to the box that it shows.
+        PromptServer.instance.send_sync("inspire-seed-logger", {"node_id": unique_id, "seed": seed, "limit": limit})
         return {}
 
 
