@@ -17,6 +17,12 @@ export function promotedWidgets(scope, node, widget) {
 	return promoted;
 }
 
+let seeds_from_global_seed = [];
+
+export function forgetSeedsOfGlobalSeed() {
+	seeds_from_global_seed = [];
+}
+
 function updateSeeds(graph, prefix, event, scope) {
 	for(const [key, node] of Object.entries(graph._nodes_by_id)) {
 		const id = prefix + key;
@@ -35,9 +41,10 @@ function updateSeeds(graph, prefix, event, scope) {
 				const w = node.widgets.find((w) => (w.name == 'seed' || w.name == 'noise_seed') && w.type == 'number');
 				const seed = event.detail.seed_map[id];
 				if(w && seed != undefined) {
-					w.value = seed;
-					for(const promoted of promotedWidgets(scope, node, w))
-						promoted.widget.value = seed;
+					for(const widget of [w, ...promotedWidgets(scope, node, w).map((promoted) => promoted.widget)]) {
+						widget.value = seed;
+						seeds_from_global_seed.push([widget, seed]);
+					}
 				}
 			}
 
@@ -47,7 +54,16 @@ function updateSeeds(graph, prefix, event, scope) {
 }
 
 function globalSeedHandler(event) {
+	forgetSeedsOfGlobalSeed();
 	updateSeeds(app.graph, '', event);
 }
 
 api.addEventListener("inspire-global-seed", globalSeedHandler);
+
+// When the prompts are queued, the page applies the control_after_generate of each node to its seed widget.
+api.addEventListener("promptQueued", () => {
+	for(const [widget, seed] of seeds_from_global_seed)
+		widget.value = seed;
+	forgetSeedsOfGlobalSeed();
+	app.canvas.setDirty(true);
+});

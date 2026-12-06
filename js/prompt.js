@@ -1,6 +1,6 @@
 import { ComfyApp, app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
-import { promotedWidgets } from "./seed.js";
+import { forgetSeedsOfGlobalSeed, promotedWidgets } from "./seed.js";
 
 let get_wildcards_list;
 let get_wildcard_label;
@@ -339,25 +339,29 @@ app.registerExtension({
 
 
 const original_queuePrompt = api.queuePrompt;
+function linked_from_another_node({ node, widget }) {
+	return node.inputs?.some((input) => input.widget?.name == widget.name && input.link != null);
+}
+
 function collect_widget_idxs(graph, prefix, widget_idx_map, scope) {
 	for(const [key, node] of Object.entries(graph._nodes_by_id)) {
 		const i = prefix + key;
 		let widgets = node.widgets;
 		if(widgets) {
 			for(let j in widgets) {
-				if(['seed', 'noise_seed', 'sampler_name', 'scheduler'].includes(widgets[j].name)
-					&& widgets[j].type != 'converted-widget') {
+				if(['seed', 'noise_seed', 'sampler_name', 'scheduler'].includes(widgets[j].name)) {
+					const promoted = promotedWidgets(scope, node, widgets[j]);
+					if(linked_from_another_node(promoted.at(-1) ?? { node, widget: widgets[j] }))
+						continue;
+
 					if(widget_idx_map[i] == undefined) {
 						widget_idx_map[i] = {};
 					}
 
 					widget_idx_map[i][widgets[j].name] = parseInt(j);
 
-					if(widgets[j].name == 'seed' || widgets[j].name == 'noise_seed') {
-						const promoted = promotedWidgets(scope, node, widgets[j]);
-						if(promoted.length)
-							widget_idx_map[i].promoted_seed = promoted.map(({ id, node: host, widget }) => [id, host.widgets.indexOf(widget)]);
-					}
+					if((widgets[j].name == 'seed' || widgets[j].name == 'noise_seed') && promoted.length)
+						widget_idx_map[i].promoted_seed = promoted.map(({ id, node: host, widget }) => [id, host.widgets.indexOf(widget)]);
 				}
 			}
 		}
@@ -368,6 +372,8 @@ function collect_widget_idxs(graph, prefix, widget_idx_map, scope) {
 }
 
 async function queuePrompt_with_widget_idxs(number, { output, workflow }, ...args) {
+	// The server may have refused the prompt before this one, after it sent the seeds for it.
+	forgetSeedsOfGlobalSeed();
 	workflow.widget_idx_map = {};
 	collect_widget_idxs(app.graph, '', workflow.widget_idx_map);
 
