@@ -11,6 +11,7 @@ import logging
 
 
 max_seed = 2**32 - 1
+MUTED = 2
 
 
 @server.PromptServer.instance.routes.get("/inspire/prompt_builder")
@@ -62,6 +63,10 @@ class SGmode(Enum):
     RAND = 4
 
 
+def counted_up(value):
+    return 0 if value == max_seed else value + 1
+
+
 class SeedGenerator:
     def __init__(self, base_value, action):
         self.base_value = base_value
@@ -79,9 +84,7 @@ class SeedGenerator:
         seed = self.base_value
 
         if self.action == SGmode.INCR:
-            self.base_value += 1
-            if self.base_value > max_seed:
-                self.base_value = 0
+            self.base_value = counted_up(self.base_value)
         elif self.action == SGmode.DECR:
             self.base_value -= 1
             if self.base_value < 0:
@@ -97,9 +100,7 @@ def control_seed(v):
     value = v['inputs']['value']
 
     if action == 'increment' or action == 'increment for each node':
-        value += 1
-        if value > max_seed:
-            value = 0
+        value = counted_up(value)
     elif action == 'decrement' or action == 'decrement for each node':
         value -= 1
         if value < 0:
@@ -181,6 +182,13 @@ def workflow_nodes(workflow):
     return walk(workflow['nodes'], '')
 
 
+# With Comfy.Workflow.NamedValuesRestore the page restores a widget from widgets_values_named in place of widgets_values.
+def save_widget(node, idx, name, value):
+    node['widgets_values'][idx] = value
+    if name in node.get('widgets_values_named', {}):
+        node['widgets_values_named'][name] = value
+
+
 def workflow_seed_update(json_data, mode):
     workflow = json_data['extra_data']['extra_pnginfo']['workflow']
     widget_idx_map = workflow['widget_idx_map']
@@ -192,28 +200,27 @@ def workflow_seed_update(json_data, mode):
     for node_id, node in nodes.items():
         if node_id in prompt:
             if node['type'] == 'GlobalSeed //Inspire':
-                if mode is True:
-                    node['widgets_values'][3] = node['widgets_values'][0]
-                    node['widgets_values'][0] = prompt[node_id]['inputs']['value']
-                    node['widgets_values'][2] = 'fixed'
+                if prompt[node_id]['inputs']['action'].endswith('for each node'):
+                    node['mode'] = MUTED
+                elif mode is True:
+                    save_widget(node, 3, 'last_seed', node['widgets_values'][0])
+                    save_widget(node, 0, 'value', prompt[node_id]['inputs']['value'])
+                    save_widget(node, 2, 'action', 'fixed')
 
                 value = prompt[node_id]['inputs']['value']
 
             elif node_id in widget_idx_map:
-                widget_idx = None
-                seed = None
-                if 'noise_seed' in prompt[node_id]['inputs']:
-                    seed = prompt[node_id]['inputs']['noise_seed']
-                    widget_idx = widget_idx_map[node_id].get('noise_seed')
-                elif 'seed' in prompt[node_id]['inputs']:
-                    seed = prompt[node_id]['inputs']['seed']
-                    widget_idx = widget_idx_map[node_id].get('seed')
+                name = 'noise_seed' if 'noise_seed' in prompt[node_id]['inputs'] else 'seed'
+                seed = prompt[node_id]['inputs'].get(name)
+                widget_idx = widget_idx_map[node_id].get(name)
 
                 if widget_idx is not None and isinstance(seed, int):
-                    node['widgets_values'][widget_idx] = seed
+                    save_widget(node, widget_idx, name, seed)
                     # the subgraph nodes that the frontend promoted this seed to restore it from their own widgets
-                    for host_id, host_idx in widget_idx_map[node_id].get('promoted_seed', []):
-                        nodes[host_id]['widgets_values'][host_idx] = seed
+                    for promoted in widget_idx_map[node_id].get('promoted_seed', []):
+                        host_id, host_idx = promoted[:2]
+                        sent_by_a_page_from_before_the_names = len(promoted) == 2
+                        save_widget(nodes[host_id], host_idx, None if sent_by_a_page_from_before_the_names else promoted[2], seed)
                     updated_seed_map[node_id] = seed
 
     server.PromptServer.instance.send_sync("inspire-global-seed", {"value": value, "seed_map": updated_seed_map})
@@ -265,12 +272,12 @@ def prompt_sampler_update(json_data):
 
                 if sampler_widget_idx is not None:
                     prompt_inputs['sampler_name'] = sampler_name
-                    node['widgets_values'][sampler_widget_idx] = sampler_name
+                    save_widget(node, sampler_widget_idx, 'sampler_name', sampler_name)
                     server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": node_id, "widget_name": 'sampler_name', "type": "text", "data": sampler_name})
 
                 if scheduler_widget_idx is not None and scheduler in combo_options(prompt[node_id]['class_type'], 'scheduler'):
                     prompt_inputs['scheduler'] = scheduler
-                    node['widgets_values'][scheduler_widget_idx] = scheduler
+                    save_widget(node, scheduler_widget_idx, 'scheduler', scheduler)
                     server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": node_id, "widget_name": 'scheduler', "type": "text", "data": scheduler})
 
 

@@ -24,6 +24,16 @@ function nodeFeedbackHandler(event) {
 
 api.addEventListener("inspire-node-feedback", nodeFeedbackHandler);
 
+function seedLoggerHandler(event) {
+	const seeds = nodeOfPromptId(event.detail.node_id)?.widgets.find((w) => w.name == 'seeds');
+	if(seeds) {
+		const lines = [event.detail.seed, ...(seeds.value ? seeds.value.split('\n') : [])];
+		seeds.value = (event.detail.limit > 0 ? lines.slice(0, event.detail.limit) : lines).join('\n');
+	}
+}
+
+api.addEventListener("inspire-seed-logger", seedLoggerHandler);
+
 
 function nodeOutputLabelHandler(event) {
 	let node = nodeOfPromptId(event.detail.node_id);

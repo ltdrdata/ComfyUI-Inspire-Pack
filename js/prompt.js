@@ -361,7 +361,7 @@ function collect_widget_idxs(graph, prefix, widget_idx_map, scope) {
 					widget_idx_map[i][widgets[j].name] = parseInt(j);
 
 					if((widgets[j].name == 'seed' || widgets[j].name == 'noise_seed') && promoted.length)
-						widget_idx_map[i].promoted_seed = promoted.map(({ id, node: host, widget }) => [id, host.widgets.indexOf(widget)]);
+						widget_idx_map[i].promoted_seed = promoted.map(({ id, node: host, widget }) => [id, host.widgets.indexOf(widget), widget.name]);
 				}
 			}
 		}

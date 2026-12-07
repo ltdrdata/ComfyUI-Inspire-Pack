@@ -102,6 +102,7 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
   * `Global Seed (Inspire)`: This is a node that controls the global seed without a separate connection line. It only controls when the widget's name is 'seed' or 'noise_seed'. Additionally, if 'control_before_generate' is checked, it controls the seed before executing the prompt.
     * A seed linked from another node, such as `Int` or the legacy Primitive node, is excluded from the target, so link a seed to control it separately.
     * A seed widget shows the seed of the run, whatever its own `control_after_generate`.
+    * The workflow in a picture of a run holds the seeds of the run. After an action "for each node" it holds `Global Seed` muted, so that the next Run gives each node its seed again.
   * `Global Sampler (Inspire)`: This node is similar to GlobalSeed and can simultaneously set the sampler_name and scheduler for all nodes in the workflow.
     * It applies only to nodes that have both sampler_name and scheduler, and it won't be effective if `GlobalSampler` is muted.
     * If some of the `sampler_name` and `scheduler` have been converted to input and connected to Primitive node, it will not apply only to the converted widget. The widget that has not been converted to input will still be affected.
