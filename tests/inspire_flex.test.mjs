@@ -24,6 +24,8 @@ async function splitter(type, outputType, count) {
 }
 
 const outputs = node => node.outputs.map(output => [output.name, output.type]);
+// The text the canvas draws for a slot: `renderingLabel` of the frontend.
+const drawn = node => node.outputs.map(output => output.label || output.localized_name || output.name);
 
 test('image batch splitter: one output for each picture of split_count and one for the rest', async () => {
     const node = await splitter('ImageBatchSplitter //Inspire', 'IMAGE', 3);
@@ -35,6 +37,28 @@ test('image batch splitter: one output for each picture of split_count and one f
     node.widgets[0].value = 51;
     node.widgets[0].value = -1;
     assert.equal(node.widgets[0].value, 1);
+});
+
+test('batch splitters: the canvas draws the name of every output, the first one too', async () => {
+    for (const [type, outputType, name] of [['ImageBatchSplitter //Inspire', 'IMAGE', 'image'], ['LatentBatchSplitter //Inspire', 'LATENT', 'latent']]) {
+        const { app, extension: inspire } = await extension();
+        const node = withOutputs(makeNode(type, { split_count: 2 }), [{ name: outputType, type: outputType, localized_name: outputType }]);
+        inspire.nodeCreated(node, app);
+        assert.deepEqual(drawn(node), [`${name} 1`, `${name} 2`, 'remained']);
+        node.widgets[0].value = 0;
+        assert.deepEqual(drawn(node), ['remained']);
+    }
+});
+
+test('batch splitters: a workflow saved with another split_count than a new node has loads with the names of its outputs', async () => {
+    const { app, extension: inspire } = await extension();
+    const node = withOutputs(makeNode('ImageBatchSplitter //Inspire', { split_count: 4 }), [{ name: 'IMAGE', type: 'IMAGE', localized_name: 'IMAGE' }]);
+    inspire.nodeCreated(node, app);
+    // The frontend loads the saved outputs over those of the new node, which keep their name and localized_name, then sets the widget.
+    const saved = [...Array(6).keys()].map(i => ({ name: `image ${i + 1}`, type: 'IMAGE' })).concat({ name: 'remained', type: 'IMAGE' });
+    node.outputs = saved.map((output, i) => node.outputs[i] ? { ...output, name: node.outputs[i].name, localized_name: node.outputs[i].localized_name } : output);
+    node.widgets[0].value = 6;
+    assert.deepEqual(drawn(node), ['image 1', 'image 2', 'image 3', 'image 4', 'image 5', 'image 6', 'remained']);
 });
 
 test('latent batch splitter: its outputs are latents', async () => {

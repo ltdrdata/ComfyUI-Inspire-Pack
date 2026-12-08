@@ -30,7 +30,13 @@ def prompt_builder(request):
 def cache_remove(request):
     if "key" in request.rel_url.query:
         key = request.rel_url.query["key"]
-        del backend_support.cache[key]
+        if key not in backend_support.cache and key.isdecimal():
+            key = int(key)
+
+        if key in backend_support.cache:
+            del backend_support.cache[key]
+        else:
+            logging.warning(f"[Inspire Pack] ShowCachedInfo: invalid data key {key}")
 
     return web.Response(status=200)
 

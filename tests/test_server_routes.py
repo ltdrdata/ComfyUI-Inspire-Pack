@@ -67,6 +67,19 @@ def test_cache_remove_drops_one_key_and_clear_drops_all(pack):
     assert pack.backend_support.RetrieveBackendData.doit("unit latent") == ([None],)
 
 
+def test_cache_remove_drops_a_number_key_and_logs_a_key_that_is_not_cached(pack, caplog):
+    cached(pack)
+    pack.backend_support.CacheBackendData.doit("7", "", "S")
+    assert get(pack, "/inspire/cache/remove?key=7")[0] == 200
+    assert "7: N/A(tag)" not in get(pack, "/inspire/cache/list")[1]
+    assert get(pack, "/inspire/cache/remove?key=7")[0] == 200
+    assert get(pack, "/inspire/cache/list")[1].split("\n\n")[1] == "---- [Number Key Caches] ----"
+    assert get(pack, "/inspire/cache/remove?key=unit nothing")[0] == 200
+    assert "invalid data key unit nothing" in caplog.text
+    assert get(pack, "/inspire/cache/remove?key=%C2%B2")[0] == 200
+    assert "unit model" in pack.backend_support.cache and "unit latent" in pack.backend_support.cache
+
+
 def test_saved_cache_settings_change_how_many_entries_a_tag_keeps(pack):
     cached(pack)
     listed = get(pack, "/inspire/cache/list")[1]

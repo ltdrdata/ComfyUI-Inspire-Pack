@@ -162,11 +162,32 @@ def test_change_image_batch_size_repeats_the_last_picture_or_cuts_the_batch(pack
     assert node.doit(frames(4), 2, "simple")[0][:, 0, 0, 0].tolist() == [0, 1]
 
 
-def test_change_latent_batch_size_changes_the_samples_only(pack):
+def test_change_latent_batch_size_repeats_the_last_latent_or_cuts_the_batch(pack):
     latent = {"samples": frames(2).movedim(-1, 1), "unit": "kept"}
     out = pack.image_util.ChangeLatentBatchSize.doit(latent, 3, "simple")[0]
     assert out["samples"][:, 0, 0, 0].tolist() == [0, 1, 1] and out["unit"] == "kept"
     assert latent["samples"].shape[0] == 2
+
+
+def masks_in_sampling(latent):
+    """The noise mask the sampler applies to each latent of the batch."""
+    import comfy.utils
+    return comfy.utils.reshape_mask(latent["noise_mask"], latent["samples"].shape)[:, 0, 0, 0].tolist()
+
+
+@pytest.mark.parametrize("noise_mask", [frames(2)[..., :1].movedim(-1, 1), frames(2)[..., 0]], ids=["batch of 1 x h x w", "batch of h x w"])
+def test_change_latent_batch_size_gives_each_latent_the_noise_mask_of_its_picture(pack, noise_mask):
+    latent = {"samples": frames(2).movedim(-1, 1), "noise_mask": noise_mask}
+    node = pack.image_util.ChangeLatentBatchSize
+    assert masks_in_sampling(node.doit(latent, 4, "simple")[0]) == [0, 1, 1, 1]
+    assert masks_in_sampling(node.doit(latent, 1, "simple")[0]) == [0]
+    one_for_all = {"samples": frames(2).movedim(-1, 1), "noise_mask": torch.ones(1, 1, 2, 2)}
+    assert node.doit(one_for_all, 4, "simple")[0]["noise_mask"] is one_for_all["noise_mask"]
+
+
+def test_change_latent_batch_size_cuts_the_batch_indexes_with_the_latents(pack):
+    latent = {"samples": frames(4).movedim(-1, 1), "batch_index": [3, 4, 5, 6]}
+    assert pack.image_util.ChangeLatentBatchSize.doit(latent, 2, "simple")[0]["batch_index"] == [3, 4]
 
 
 @pytest.mark.parametrize("count,split,expected", [
@@ -191,6 +212,13 @@ def test_latent_batch_splitter_keeps_the_other_entries_of_the_latent(pack):
     assert all(item["unit"] == "kept" for item in out)
     padded = pack.image_util.LatentBatchSplitter().doit(latent, 4)
     assert len(padded) == 5 and padded[3]["samples"].shape == (1, 4, 8, 8) and not padded[4]["samples"].any()
+
+
+def test_latent_batch_splitter_gives_each_latent_its_own_noise_mask_and_batch_index(pack):
+    latent = {"samples": frames(3).movedim(-1, 1), "noise_mask": frames(3)[..., :1].movedim(-1, 1), "batch_index": [4, 5, 6]}
+    out = pack.image_util.LatentBatchSplitter().doit(latent, 1)
+    assert [masks_in_sampling(item) for item in out] == [[0], [1, 2]]
+    assert [item["batch_index"] for item in out] == [[4], [5, 6]]
 
 
 def color_map():
@@ -220,6 +248,13 @@ def test_color_map_to_masks_warns_only_about_a_batch_of_more_than_one(pack, capl
         assert caplog.messages == []
         node.doit(torch.cat((color_map(), color_map())), max_count=5, min_pixels=5)
     assert len(caplog.messages) == 1 and "single image" in caplog.messages[0]
+
+
+def test_color_map_to_masks_makes_the_masks_of_the_first_picture_only(pack):
+    node = pack.image_util.ColorMapToMasks()
+    (masks,) = node.doit(torch.cat((color_map(), color_map().flip(1))), max_count=5, min_pixels=5)
+    assert masks.shape == (3, 10, 10)
+    assert torch.equal(masks, node.doit(color_map(), max_count=5, min_pixels=5)[0])
 
 
 @pytest.mark.parametrize("max_count,min_pixels", [(5, 1000), (0, 5)])

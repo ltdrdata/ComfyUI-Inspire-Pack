@@ -352,8 +352,8 @@ class ReduxModels:
             after = [[txt, keys | {"start_percent": high, "end_percent": end}]] if high < end else []
             return before + [added] + after
 
-        def apply_conditioning(positive, negative):
-            return [piece for item in positive for piece in pieces(item)], negative
+        def apply_conditioning(positive):
+            return [piece for item in positive for piece in pieces(item)]
 
         return RegionalAdapter(mask, apply_conditioning=apply_conditioning)
 

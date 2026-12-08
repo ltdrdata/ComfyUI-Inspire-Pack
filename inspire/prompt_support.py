@@ -58,6 +58,13 @@ def parse_prompt(text, default_name):
     return (matches.group('positive') or '').strip(), (matches.group('negative') or '').strip(), (matches.group('name') or '').strip() or default_name
 
 
+def split_prompts(text):
+    prompts = re.split(r'\n\s*-+\s*(?:\n|$)', text)
+    while len(prompts) > 1 and not prompts[-1].strip():
+        prompts.pop()
+    return prompts
+
+
 class LoadPromptsFromDir:
     @classmethod
     def INPUT_TYPES(cls):
@@ -130,20 +137,21 @@ class LoadPromptsFromDir:
             for root, dirs, files in os.walk(x):
                 for file in files:
                     if file.endswith(".txt"):
-                        prompt_files.append(os.path.join(root, file))
+                        file_name = os.path.join(root, file)
+                        prompt_files.append((file_name, os.path.relpath(file_name, x)))
 
         prompt_files.sort()
 
         prompts = []
-        for file_name in prompt_files:
+        for file_name, default_name in prompt_files:
             logging.info(f"file_name: {file_name}")
             try:
                 with open(file_name, "r", encoding="utf-8-sig") as file:
                     prompt_data = file.read()
-                    prompt_list = re.split(r'\n\s*-+\s*\n', prompt_data)
+                    prompt_list = split_prompts(prompt_data)
 
                     for prompt in prompt_list:
-                        result_tuple = parse_prompt(prompt, file_name)
+                        result_tuple = parse_prompt(prompt, default_name)
 
                         if result_tuple:
                             prompts.append(result_tuple)
@@ -254,7 +262,7 @@ class LoadPromptsFromFile:
             else:
                 prompt_data = text_data_opt
 
-            prompt_list = re.split(r'\n\s*-+\s*\n', prompt_data)
+            prompt_list = split_prompts(prompt_data)
 
             for p in prompt_list:
                 result_tuple = parse_prompt(p, prompt_file)
@@ -334,7 +342,7 @@ class LoadSinglePromptFromFile:
             else:
                 prompt_data = text_data_opt
 
-            prompt_list = re.split(r'\n\s*-+\s*\n', prompt_data)
+            prompt_list = split_prompts(prompt_data)
             try:
                 prompt = prompt_list[index]
             except Exception:
@@ -831,15 +839,12 @@ class SeedExplorer:
             else:
                 item = x
 
-            if len(item) == 2:
-                try:
-                    variation_seed = int(item[0])
-                    variation_strength = float(item[1])
-
-                    noise = utils.apply_variation_noise(noise, noise_device, variation_seed, variation_strength, mask=mask, variation_method=variation_method)
-                except Exception:
-                    logging.error(f"[Inspire Pack] IGNORED: SeedExplorer failed to processing '{x}'")
-                    traceback.print_exc()
+            try:
+                variation_seed, variation_strength = item
+                noise = utils.apply_variation_noise(noise, noise_device, int(variation_seed), float(variation_strength), mask=mask, variation_method=variation_method)
+            except Exception:
+                logging.error(f"[Inspire Pack] IGNORED: SeedExplorer failed to processing '{x}'")
+                traceback.print_exc()
         return noise
 
     @staticmethod
@@ -895,8 +900,8 @@ class CompositeNoise:
                 "destination": ("NOISE_IMAGE",),
                 "source": ("NOISE_IMAGE",),
                 "mode": (["center", "left-top", "right-top", "left-bottom", "right-bottom", "xy"], ),
-                "x": ("INT", {"default": 0, "min": 0, "max": nodes.MAX_RESOLUTION, "step": 8}),
-                "y": ("INT", {"default": 0, "min": 0, "max": nodes.MAX_RESOLUTION, "step": 8}),
+                "x": ("INT", {"default": 0, "min": 0, "max": nodes.MAX_RESOLUTION}),
+                "y": ("INT", {"default": 0, "min": 0, "max": nodes.MAX_RESOLUTION}),
             },
         }
 

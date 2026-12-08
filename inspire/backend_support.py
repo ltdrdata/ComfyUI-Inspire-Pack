@@ -206,7 +206,7 @@ class RetrieveBackendData:
 
     @staticmethod
     def IS_CHANGED(key):
-        return cache_weak_hash(key)
+        return cache_weak_hash(key), key in cache
 
 
 class RetrieveBackendDataNumberKey(RetrieveBackendData):
@@ -563,7 +563,7 @@ class LoadTextEncoderShared:
 
                 res = nodes.NODE_CLASS_MAPPINGS["CLIPLoader"]().load_clip(model_name1, type=type, device=device)[0]
 
-            update_cache(key, "diffusion", (False, res))
+            update_cache(key, "clip", (False, res))
             logging.info(f"[Inspire Pack] LoadTextEncoderShared: text encoder model set is cached to '{key}'.")
         else:
             _, (_, res) = cache[key]

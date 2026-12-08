@@ -64,6 +64,12 @@ def test_variation_str_inc_raises_the_strength_picture_by_picture(pack):
         assert_close(noise[index:index + 1], inspire(pack, 5, 1, strength=0.1 + 0.05 * index, variation_seed=9))
 
 
+@pytest.mark.parametrize("mode,strength", [("comfy", 0.5), ("incremental", 0.0), ("incremental", 0.5), ("variation str inc:0.05", 0.1)])
+def test_a_latent_with_a_batch_index_gets_the_noise_of_those_pictures_in_the_whole_batch(pack, mode, strength):
+    whole = inspire(pack, 5, 3, mode, strength=strength, variation_seed=9)
+    assert_close(inspire(pack, 5, 2, mode, strength=strength, variation_seed=9, batch_index=[2, 0]), whole[[2, 0]])
+
+
 def test_internal_seed_is_the_seed_the_sampler_gets_and_noise_seed_makes_the_noise(pack):
     node = pack.a1111_compat.RandomNoise()
     plain = node.get_noise(5, "CPU", "comfy", 0, 0.0)[0]
@@ -73,8 +79,8 @@ def test_internal_seed_is_the_seed_the_sampler_gets_and_noise_seed_makes_the_noi
     assert torch.equal(other.generate_noise(latent()), plain.generate_noise(latent()))
 
 
-def explore(pack, prompt, enable_additional=False, seed=0, strength=0.0, mode="comfy", batch=1):
-    return pack.prompt_support.SeedExplorer.doit(latent(batch), prompt, enable_additional, seed, strength, "CPU", mode)[0]
+def explore(pack, prompt, enable_additional=False, seed=0, strength=0.0, mode="comfy", batch=1, method="linear"):
+    return pack.prompt_support.SeedExplorer.doit(latent(batch), prompt, enable_additional, seed, strength, "CPU", mode, method)[0]
 
 
 def test_seed_explorer_starts_from_the_noise_of_its_first_seed(pack):
@@ -90,6 +96,14 @@ def test_seed_explorer_moves_toward_each_further_seed_by_its_strength(pack):
     assert torch.equal(explore(pack, "5, 9:0.3"), explore(pack, "5", True, 9, 0.3))
 
 
+@pytest.mark.parametrize("method", ["linear", "slerp"])
+def test_seed_explorer_mixes_a_variation_as_the_variation_of_the_samplers_does(pack, method):
+    for strength in (0.3, 0.5):
+        noise = explore(pack, f"5, 9:{strength}", method=method)
+        assert_close(noise, inspire(pack, 5, strength=strength, variation_seed=9, method=method))
+        assert noise.std().item() == pytest.approx(1.0, abs=0.15)
+
+
 def test_seed_explorer_skips_an_entry_it_cannot_read(pack):
     assert torch.equal(explore(pack, "5, nine:0.3"), core(5))
 
@@ -100,6 +114,12 @@ def test_seed_explorer_mixes_a_variation_into_a_start_noise_from_another_device(
     noise = pack.prompt_support.SeedExplorer.apply_variation(start, ["9:1.0"], "cpu")
     assert noise is not start and noise.device == start.device
     assert not caplog.records
+
+
+@pytest.mark.parametrize("entry", ["9", "9:0.3:1"])
+def test_seed_explorer_names_an_entry_that_is_not_seed_and_strength_in_the_log(pack, caplog, entry):
+    assert torch.equal(explore(pack, f"5, {entry}"), core(5))
+    assert [record.getMessage() for record in caplog.records] == [f"[Inspire Pack] IGNORED: SeedExplorer failed to processing ' {entry}'"]
 
 
 def composite(pack, mode, x=0, y=0, size=8):

@@ -15,7 +15,12 @@ COLORS = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
     (0.5, 0.5, 0.1, 100, True, [0.5]),
     (0.0, 1.0, 0.0, 100, True, [0.0]),
     (0.0, 1.0, 0.3, 8, True, [0.0, 0.3, 0.6, 0.9, 1.0]),
-    (1.0, 0.0, 0.3, 8, True, [1.0, 0.9, 0.6, 0.3, 0.0]),
+    (1.0, 0.0, 0.3, 8, True, [1.0, 0.7, 0.4, 0.1, 0.0]),
+    (1.0, 0.0, 0.3, 100, False, [1.0, 0.7, 0.4, 0.1]),
+    (1.0, 0.0, 0.25, 3, True, [1.0, 0.75, 0.0]),
+    (1.0, 0.0, 0.25, 3, False, [1.0, 0.75, 0.5]),
+    (0.0, 1.0, 0.1, 100, True, [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]),
+    (0.0, 0.3, 0.1, 100, False, [0.0, 0.1, 0.2, 0.3]),
 ])
 def test_float_range(pack, run, start, stop, step, limit, ensure_end, expected):
     (values,) = run(pack.list_nodes.FloatRange, start=[start], stop=[stop], step=[step], limit=[limit], ensure_end=[ensure_end])
@@ -109,6 +114,17 @@ def test_drop_items_ends_the_loop_after_the_current_item(pack, comfyui, tmp_path
     pictures(tmp_path)
     comfyui.execute(loop(tmp_path, drop=True), ["6"])
     assert colors(pack.backend_support.cache["unit loop"][1][1]) == COLORS[:2]
+
+
+@pytest.mark.parametrize("drop,badges", [(False, ["1/3 steps", "2/3 steps", "3/3 steps"]), (True, ["1/3 steps"])], ids=["to-the-end", "drop-items"])
+def test_the_badge_of_foreach_list_counts_the_turns_that_ran(pack, comfyui, tmp_path, drop, badges):
+    import execution
+    pictures(tmp_path)
+    executor = execution.PromptExecutor(pack.prompt_server, cache_type=execution.CacheType.CLASSIC,
+                                        cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
+    executor.execute(loop(tmp_path, initial=0xFFFFFF, drop=drop), "unit", {"client_id": "unit"}, ["6"])
+    assert executor.success, executor.status_messages[-1]
+    assert [data["text"] for event, data in pack.prompt_server.sent if event == "inspire/update_status"] == badges
 
 
 def test_two_loops_on_one_item_list_each_report_their_own_progress(pack, comfyui, tmp_path):
