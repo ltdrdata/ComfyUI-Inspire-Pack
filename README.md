@@ -42,6 +42,7 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
     `Color Preprocessor Provider (SEGS)`, `Inpaint Preprocessor Provider (SEGS)`, `Tile Preprocessor Provider (SEGS)`, `MeshGraphormer Depth Map Preprocessor Provider (SEGS)`,
     `NormalMap Preprocessor Provider (SEGS)`, `DepthAnything Preprocessor Provider (SEGS)` (supports both V1 and V2 models)  
   * `MediaPipeFaceMeshDetectorProvider`: This node provides `BBOX_DETECTOR` and `SEGM_DETECTOR` that can be used in Impact Pack's Detector using the `MediaPipe-FaceMesh Preprocessor` of ControlNet Auxiliary Preprocessors.
+    * A `detailer_hook` linked to the Detector node changes the crop regions and the SEGS as it does for the detectors of the Impact Pack. This needs Impact Pack V9.4 or later.
 
 
 ### A1111 Compatibility support - These nodes assists in replicating the creation of A1111 in ComfyUI exactly.
@@ -141,8 +142,8 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
       * `Apply Regional IPAdapters` took the model from the pipe. Link the `MODEL` output of `IPAdapter Model Helper`, which has the FaceID LoRA of a FaceID preset, to `model` of `Apply Regional Adapters`.
       * `noise`, `unfold_batch` and `faceid_v2` of these nodes were never used.
   * `Apply Regional Adapters (Inspire)` - Applies `REGIONAL_ADAPTER` entries of any kind of adapter to a `MODEL` in the order of its inputs.
-    * An entry that changes the prompt needs `positive` and `negative`. An entry that adds to the prompt itself does so in the order of the inputs, before the copies below.
-    * An entry that gives its region its own copy of the prompt gets a copy of both, and the area that none of them covers keeps the plain prompt. Region masks of different sizes are stretched to one size, as the sampler stretches them to the latent.
+    * An entry that adds to the prompt itself, such as Redux, needs `positive` and adds to it in the order of the inputs, before the copies below.
+    * An entry that gives its region its own copy of the prompt, such as InstantID, needs `positive` and `negative` and gets a copy of both, and the area that none of them covers keeps the plain prompt. Region masks of different sizes are stretched to one size, as the sampler stretches them to the latent.
     * Without such an entry, `positive` and `negative` come out as they went in.
     * With several people in one picture the sampler decides where each of them stands, so on some seeds a region does not get the person of its reference.
   * `Regional Adapter (Inspire)` - Makes a `REGIONAL_ADAPTER` entry from the pipe of a model helper (see Models), `IPAdapter Model Helper`, `PuLID Model Helper`, `InstantID Model Helper` or `Redux Model Helper`, directly or through the options node of its kind. Entries of different kinds can be applied by one `Apply Regional Adapters`. An IPAdapter Plus entry gives its region a look and does not hold a person inside it: beside a PuLID entry, a face that the sampler puts across the edge between the two regions gets the PuLID face on the part that lies in the PuLID region, and so does a second person in that region. `IPAdapter Advanced` and `Apply PuLID` of those packs chained give the same picture. PuLID beside PuLID or InstantID gave a face in each region. A third-party apply node placed after `Apply Regional Adapters` still writes into the model it gets, so running it again after a change of its weight can give another picture than a fresh run.
@@ -172,6 +173,7 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
   * `Regional CFG (Inspire)` - By applying a mask as a multiplier to the configured cfg, it allows different areas to have different cfg settings.
   * `Color Mask To Depth Mask (Inspire)` - Convert the color map from the spec text into a mask with depth values ranging from 0.0 to 1.0.
     * The range of the mask value is limited to 0.0 to 1.0.
+    * spec: one `#RRGGBB:value` a line. A line of another form is skipped, and the log names it.
     * base_value: Sets the value of the base mask.
     * dilation: Dilation applied to each mask layer before flattening.
     * flatten_method: The method of flattening the mask layers.

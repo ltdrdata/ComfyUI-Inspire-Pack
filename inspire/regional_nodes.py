@@ -295,20 +295,10 @@ class IPAdapterConditioning:
         return model
 
 
-IPADAPTER_WEIGHT_TYPES_CACHE = None
-
-
 def IPADAPTER_WEIGHT_TYPES():
-    global IPADAPTER_WEIGHT_TYPES_CACHE
-
-    if IPADAPTER_WEIGHT_TYPES_CACHE is None:
-        try:
-            IPADAPTER_WEIGHT_TYPES_CACHE = nodes.NODE_CLASS_MAPPINGS['IPAdapterAdvanced']().INPUT_TYPES()['required']['weight_type'][0]
-        except Exception:
-            logging.error("[Inspire Pack] IPAdapterPlus is not installed.")
-            IPADAPTER_WEIGHT_TYPES_CACHE = ["IPAdapterPlus is not installed"]
-
-    return IPADAPTER_WEIGHT_TYPES_CACHE
+    if 'IPAdapterAdvanced' not in nodes.NODE_CLASS_MAPPINGS:
+        return ["IPAdapterPlus is not installed"]
+    return nodes.NODE_CLASS_MAPPINGS['IPAdapterAdvanced']().INPUT_TYPES()['required']['weight_type'][0]
 
 
 class RegionalIPAdapterMask:
@@ -479,8 +469,8 @@ class ApplyRegionalIPAdapters:
 
 
 class RegionalAdapter:
-    """A REGIONAL_ADAPTER entry: `apply_model(model) -> model`, `apply_conditioning(positive, negative) -> (positive, negative)`
-    that changes the prompt itself, and `region_conditioning(positive, negative) -> (positive, negative)` that gives the region
+    """A REGIONAL_ADAPTER entry: `apply_model(model) -> model`, `apply_conditioning(positive) -> positive`
+    that adds to the prompt itself, and `region_conditioning(positive, negative) -> (positive, negative)` that gives the region
     its own copies of the prompt, the positive one limited to `mask`. Each part may be None.
     Without a mask the entry covers the whole picture."""
     def __init__(self, mask, apply_model=None, apply_conditioning=None, region_conditioning=None):
@@ -668,16 +658,17 @@ class ApplyRegionalAdapters:
 
     @staticmethod
     def doit(model, positive=None, negative=None, **kwargs):
-        prompting = [name for name, x in kwargs.items() if x.apply_conditioning is not None or x.region_conditioning is not None]
-        if prompting and (positive is None or negative is None):
-            raise Exception(f"[Inspire Pack] Apply Regional Adapters: {prompting[0]} needs `positive` and `negative` linked, "
-                            "because it changes the prompt.")
+        for name, x in kwargs.items():
+            if x.region_conditioning is not None and (positive is None or negative is None):
+                raise Exception(f"[Inspire Pack] Apply Regional Adapters: {name} needs `positive` and `negative` linked, because it changes the prompt.")
+            if x.apply_conditioning is not None and positive is None:
+                raise Exception(f"[Inspire Pack] Apply Regional Adapters: {name} needs `positive` linked, because it changes the prompt.")
 
         for regional_adapter in kwargs.values():
             if regional_adapter.apply_model is not None:
                 model = regional_adapter.apply_model(model)
             if regional_adapter.apply_conditioning is not None:
-                positive, negative = regional_adapter.apply_conditioning(positive, negative)
+                positive = regional_adapter.apply_conditioning(positive)
 
         copying = [x for x in kwargs.values() if x.region_conditioning is not None]
         if not copying:
@@ -844,6 +835,8 @@ class ColorMaskToDepthMask:
                 mask = color_to_mask(color_mask=color_mask, mask_color=match['color_code']) * float(match['cfg'])
                 mask = utils.dilate_mask(mask, dilation)
                 masks.append(mask)
+            elif x.strip():
+                logging.warning(f"[Inspire Pack] Color Mask To Depth Mask: skipped '{x.strip()}' of spec, which is not '#RRGGBB:value'.")
 
         if masks:
             masks = torch.cat(masks, dim=0)

@@ -49,6 +49,20 @@ def test_color_mask_to_depth_mask_reads_a_layer_in_either_case_or_indented(pack,
     torch.testing.assert_close(mask, columns((0, 4, 1.0), (4, 16, 0.2)))
 
 
+@pytest.mark.parametrize("line", ["red:1.0", "#FF0000 1.0", "#FF0000:.5"])
+def test_color_mask_to_depth_mask_names_a_line_of_spec_it_skips_in_the_log(pack, caplog, line):
+    with caplog.at_level("WARNING"):
+        (mask,) = pack.regional_nodes.ColorMaskToDepthMask().doit(color_image(), f"#00FF00:0.5\n{line}\n", 0.2, 0, "max")
+    torch.testing.assert_close(mask, columns((0, 4, 0.2), (4, 8, 0.5), (8, 16, 0.2)))
+    assert [record.getMessage() for record in caplog.records] == [f"[Inspire Pack] Color Mask To Depth Mask: skipped '{line}' of spec, which is not '#RRGGBB:value'."]
+
+
+def test_color_mask_to_depth_mask_logs_nothing_for_its_layers_and_empty_lines(pack, caplog):
+    with caplog.at_level("WARNING"):
+        pack.regional_nodes.ColorMaskToDepthMask().doit(color_image(), "\n#FF0000:1.0\n\n  #00ff00:0.5  \n", 0.2, 0, "max")
+    assert caplog.records == []
+
+
 def test_color_mask_to_depth_mask_override_lets_an_upper_layer_win(pack):
     image = color_image()
     (mask,) = pack.regional_nodes.ColorMaskToDepthMask().doit(image, "#FFFFFF:0.3\n#FFFFFF:0.9", 0.0, 0, "override")
@@ -244,20 +258,28 @@ def test_apply_regional_adapters_adds_no_plain_prompt_when_the_regions_cover_the
     assert [d["region"] for _, d in positives] == ["left", "right"]
 
 
-@pytest.mark.parametrize("kind", ["apply_conditioning", "region_conditioning"])
 @pytest.mark.parametrize("positive,negative", [(None, None), ([[torch.ones(1), {}]], None), (None, [[torch.ones(1), {}]])])
-def test_apply_regional_adapters_names_the_entry_that_needs_both_prompts_before_it_applies_anything(pack, positive, negative, kind):
+def test_apply_regional_adapters_names_the_entry_that_needs_both_prompts_before_it_applies_anything(pack, positive, negative):
     applied = []
     model_only = pack.regional_nodes.RegionalAdapter(None, apply_model=applied.append)
-    prompting = pack.regional_nodes.RegionalAdapter(columns((0, 8, 1.0)), apply_model=applied.append, **{kind: lambda positive, negative: (positive, negative)})
+    copying = pack.regional_nodes.RegionalAdapter(columns((0, 8, 1.0)), apply_model=applied.append, region_conditioning=lambda positive, negative: (positive, negative))
     with pytest.raises(Exception, match="regional_adapter2 needs `positive` and `negative` linked, because it changes the prompt"):
-        pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), positive, negative, regional_adapter1=model_only, regional_adapter2=prompting)
+        pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), positive, negative, regional_adapter1=model_only, regional_adapter2=copying)
+    assert applied == []
+
+
+@pytest.mark.parametrize("negative", [None, [[torch.ones(1), {}]]])
+def test_apply_regional_adapters_names_the_entry_that_adds_to_the_prompt_when_positive_is_not_linked(pack, negative):
+    applied = []
+    model_only = pack.regional_nodes.RegionalAdapter(None, apply_model=applied.append)
+    with pytest.raises(Exception, match="regional_adapter2 needs `positive` linked, because it changes the prompt"):
+        pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), None, negative, regional_adapter1=model_only, regional_adapter2=adding(pack, " in a park"))
     assert applied == []
 
 
 def adding(pack, words):
-    def apply_conditioning(positive, negative):
-        return [[c, d | {"text": d["text"] + words}] for c, d in positive], [[c, d | {"text": d["text"] + words}] for c, d in negative]
+    def apply_conditioning(positive):
+        return [[c, d | {"text": d["text"] + words}] for c, d in positive]
     return pack.regional_nodes.RegionalAdapter(None, apply_model=lambda model: model + (words,), apply_conditioning=apply_conditioning)
 
 
@@ -268,7 +290,7 @@ def test_apply_regional_adapters_changes_the_prompt_in_the_order_of_its_inputs_b
         regional_adapter3=adding(pack, " at noon"))
     assert model == ("base", " in a park", "left", " at noon")
     assert [(d.get("region"), d["text"]) for _, d in positives] == [("left", "two people in a park at noon"), (None, "two people in a park at noon")]
-    assert [(d["region"], d["text"]) for _, d in negatives] == [("left", "blurry in a park at noon")]
+    assert [(d["region"], d["text"]) for _, d in negatives] == [("left", "blurry")]
     assert positive == [[torch.ones(1), {"text": "two people"}]]
 
 
@@ -276,7 +298,7 @@ def test_apply_regional_adapters_returns_the_changed_prompt_when_no_entry_copies
     positive, negative = [[torch.ones(1), {"text": "a person"}]], [[torch.zeros(1), {"text": "blurry"}]]
     _, positives, negatives = pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), positive, negative, regional_adapter1=adding(pack, " in a park"))
     assert [d["text"] for _, d in positives] == ["a person in a park"]
-    assert [d["text"] for _, d in negatives] == ["blurry in a park"]
+    assert negatives is negative
 
 
 class UnitModel(tuple):
@@ -552,6 +574,16 @@ def test_regional_adapter_of_redux_without_a_mask_gives_the_prompt_of_apply_styl
     assert negatives is negative
 
 
+def test_regional_adapter_of_redux_needs_no_negative_prompt_and_gives_the_prompt_it_gives_with_one(pack):
+    positive = [[torch.rand(1, 3, 4), {"pooled_output": torch.ones(1, 4)}]]
+    entry = regional(pack, redux(pack), 0.7, image=torch.rand(1, 4, 4, 3), mask=columns((0, 8, 1.0)))
+    _, alone, no_negative = pack.regional_nodes.ApplyRegionalAdapters.doit("MODEL", positive, regional_adapter1=entry)
+    _, beside_a_negative, _ = pack.regional_nodes.ApplyRegionalAdapters.doit("MODEL", positive, [[torch.zeros(1, 3, 4), {}]], regional_adapter1=entry)
+    assert no_negative is None
+    assert len(alone) == len(beside_a_negative) == 1 and torch.equal(alone[0][0], beside_a_negative[0][0])
+    assert torch.equal(alone[0][1]["attention_mask"], beside_a_negative[0][1]["attention_mask"])
+
+
 def stand_in_node(name, function, inputs, output):
     return type(name, (), {"INPUT_TYPES": classmethod(lambda s: {"required": inputs or {}}), "RETURN_TYPES": (output,),
                            "FUNCTION": "doit", "doit": lambda self, **kwargs: (function(**kwargs),)})
@@ -677,7 +709,6 @@ def ipadapter_nodes(pack, monkeypatch):
 
     monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "IPAdapterAdvanced", stand_in("advanced"))
     monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "IPAdapterEmbeds", stand_in("embeds"))
-    monkeypatch.setattr(pack.regional_nodes, "IPADAPTER_WEIGHT_TYPES_CACHE", None)
     return calls
 
 
@@ -689,6 +720,33 @@ def applied_by_the_old_node(pack, entry):
     """What Apply Regional IPAdapters gives for one REGIONAL_IPADAPTER entry, with the model of the pipe set to the one Apply Regional Adapters takes."""
     (model,) = pack.regional_nodes.ApplyRegionalIPAdapters.doit(ipadapter_pipe=ipadapter_pipe(unit_model("base")), regional_ipadapter1=entry)
     return model
+
+
+def test_weight_type_lists_the_types_of_ipadapter_plus_when_it_loaded_after_a_node_was_asked_for_its_inputs(pack, monkeypatch):
+    import nodes
+    calls = []
+
+    def weight_types():
+        return [node.INPUT_TYPES()["required"]["weight_type"][0] for node in (
+            pack.regional_nodes.RegionalIPAdapterMask, pack.regional_nodes.RegionalIPAdapterColorMask, pack.regional_nodes.RegionalIPAdapterEncodedMask,
+            pack.regional_nodes.RegionalIPAdapterEncodedColorMask, pack.regional_nodes.IPAdapterPipeOptions)]
+
+    class IPAdapterAdvanced:
+        @classmethod
+        def INPUT_TYPES(s):
+            return {"required": {"weight_type": (["linear", "ease in", "ease out"],)}}
+
+        def apply_ipadapter(self, model, **inputs):
+            calls.append(inputs["weight_type"])
+            return (model,)
+
+    # ComfyUI loads the custom nodes in the order of their folder, so another pack can ask before IPAdapter Plus has loaded
+    monkeypatch.delitem(nodes.NODE_CLASS_MAPPINGS, "IPAdapterAdvanced", raising=False)
+    assert weight_types() == [["IPAdapterPlus is not installed"]] * 5
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "IPAdapterAdvanced", IPAdapterAdvanced)
+    assert weight_types() == [["linear", "ease in", "ease out"]] * 5
+    pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), regional_adapter1=regional(pack, ipadapter_pipe(), 0.7, image=torch.ones(1, 8, 8, 3)))
+    assert calls == ["linear"]
 
 
 def test_regional_adapter_with_an_ipadapter_pipe_applies_ipadapter_plus_as_regional_ipadapter_mask_at_its_defaults_on_the_model_it_is_handed(pack, ipadapter_nodes):
@@ -1106,7 +1164,6 @@ def stacking_nodes(pack, monkeypatch):
 
     for node in (IPAdapterAdvanced, InstantIDAttentionPatch, FaceKeypointsPreprocessor, ApplyInstantIDControlNet):
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, node.__name__, node)
-    monkeypatch.setattr(pack.regional_nodes, "IPADAPTER_WEIGHT_TYPES_CACHE", None)
 
 
 STACKING_KINDS = {"IPAdapter Plus": lambda pack: ipadapter_pipe(insightface=None), "InstantID": instantid}
