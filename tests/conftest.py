@@ -9,7 +9,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-collect_ignore = ["test_e2e_ui.py", "test_e2e_widget_catalog.py", "test_e2e_cache_bridge.py", "test_e2e_load_image.py", "test_e2e_global_seed.py"]
+collect_ignore = ["test_e2e_ui.py", "test_e2e_widget_catalog.py", "test_e2e_cache_bridge.py", "test_e2e_load_image.py", "test_e2e_global_seed.py", "test_e2e_composite_noise.py"]
 
 
 class PromptServerStandIn:

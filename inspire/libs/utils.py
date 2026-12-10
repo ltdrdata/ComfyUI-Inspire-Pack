@@ -31,11 +31,10 @@ def apply_variation_noise(latent_image, noise_device, variation_seed, variation_
     if variation_strength == 0:
         return latent_image
     elif mask is None:
-        result = (1 - variation_strength) * latent_image + variation_strength * variation_noise.to(latent_image.device)
+        result = mix_noise(latent_image, variation_noise, variation_strength, variation_method=variation_method)
     else:
-        # this seems precision is not enough when variation_strength is 0.0
         mixed_noise = mix_noise(latent_image, variation_noise, variation_strength, variation_method=variation_method)
-        result = (mask == 1).float() * mixed_noise + (mask == 0).float() * latent_image
+        result = mask * mixed_noise + (1 - mask) * latent_image
 
     return result
 
@@ -109,12 +108,12 @@ def prepare_noise(latent_image, seed, noise_inds=None, noise_device="cpu", incre
 
             return mixed_noise
 
-    # method: incremental seed batch noise
-    if noise_inds is None and incremental_seed_mode == "incremental":
-        batch_cnt = latent_size[0]
+    batch_inds = range(latent_size[0]) if noise_inds is None else noise_inds
 
+    # method: incremental seed batch noise
+    if incremental_seed_mode == "incremental":
         latents = None
-        for i in range(batch_cnt):
+        for i in batch_inds:
             generator = noise_generator(noise_device, seed+i)
 
             latent = torch.randn(latent_size_1batch, dtype=latent_image.dtype, layout=latent_image.layout,
@@ -130,11 +129,9 @@ def prepare_noise(latent_image, seed, noise_inds=None, noise_device="cpu", incre
         return latents
 
     # method: incremental variation batch noise
-    elif noise_inds is None and incremental_seed_mode.startswith("variation str inc"):
-        batch_cnt = latent_size[0]
-
+    elif incremental_seed_mode.startswith("variation str inc"):
         latents = None
-        for i in range(batch_cnt):
+        for i in batch_inds:
             generator = noise_generator(noise_device, seed)
 
             latent = torch.randn(latent_size_1batch, dtype=latent_image.dtype, layout=latent_image.layout,
@@ -168,7 +165,7 @@ def prepare_noise(latent_image, seed, noise_inds=None, noise_device="cpu", incre
             noises.append(noise)
     noises = [noises[i] for i in inverse]
     noises = torch.cat(noises, axis=0)
-    return noises
+    return apply_variation(noises)
 
 
 def pil2tensor(image):

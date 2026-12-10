@@ -79,6 +79,12 @@ def test_regional_seed_explorer_varies_the_noise_inside_the_mask_only(pack):
     assert not torch.allclose(half[..., :4], start[..., :4]) and torch.equal(half[..., 4:], start[..., 4:])
 
 
+def test_regional_seed_explorer_mixes_the_variation_in_by_the_value_of_the_mask(pack):
+    start = noise()
+    (out,) = pack.regional_nodes.RegionalSeedExplorerMask.doit(torch.full((1, 64, 64), 0.5), start.clone(), "", True, 9, 1.0, "CPU")
+    torch.testing.assert_close(out, 0.5 * variation(9) + 0.5 * start)
+
+
 def test_regional_seed_explorer_by_color_mask_varies_the_region_of_its_color(pack):
     image = torch.zeros(1, 64, 64, 3)
     image[0, :, 32:] = 1.0
@@ -87,6 +93,13 @@ def test_regional_seed_explorer_by_color_mask_varies_the_region_of_its_color(pac
     assert mask.shape == (1, 64, 64) and bool(mask[0, :, 32:].all()) and not mask[0, :, :32].any()
     torch.testing.assert_close(out[..., 4:], variation(9)[..., 4:])
     assert torch.equal(out[..., :4], start[..., :4])
+
+
+def test_regional_seed_explorer_names_an_entry_without_a_strength_in_the_log(pack, caplog):
+    start = noise()
+    (out,) = pack.regional_nodes.RegionalSeedExplorerMask.doit(torch.ones(1, 64, 64), start.clone(), "7, 9:1.0", False, 0, 0.0, "CPU")
+    torch.testing.assert_close(out, variation(9))
+    assert [record.getMessage() for record in caplog.records] == ["[Inspire Pack] Seed Explorer: skipped '7' of seed_prompt. A variation needs a strength: write it as 'seed:strength', such as '8:0.1'."]
 
 
 @pytest.mark.parametrize("node", ["RegionalSeedExplorerMask", "RegionalSeedExplorerColorMask"])
