@@ -837,9 +837,13 @@ class SeedExplorer:
                     variation_strength = float(item[1])
 
                     noise = utils.apply_variation_noise(noise, noise_device, variation_seed, variation_strength, mask=mask, variation_method=variation_method)
+                except ValueError:
+                    logging.warning(f"[Inspire Pack] Seed Explorer: skipped '{x.strip()}' of seed_prompt. The seed and the strength of a variation must be numbers, such as '8:0.1'.")
                 except Exception:
                     logging.error(f"[Inspire Pack] IGNORED: SeedExplorer failed to processing '{x}'")
                     traceback.print_exc()
+            elif x.strip():
+                logging.warning(f"[Inspire Pack] Seed Explorer: skipped '{x.strip()}' of seed_prompt. A variation needs a strength: write it as 'seed:strength', such as '8:0.1'.")
         return noise
 
     @staticmethod
@@ -895,8 +899,8 @@ class CompositeNoise:
                 "destination": ("NOISE_IMAGE",),
                 "source": ("NOISE_IMAGE",),
                 "mode": (["center", "left-top", "right-top", "left-bottom", "right-bottom", "xy"], ),
-                "x": ("INT", {"default": 0, "min": 0, "max": nodes.MAX_RESOLUTION, "step": 8}),
-                "y": ("INT", {"default": 0, "min": 0, "max": nodes.MAX_RESOLUTION, "step": 8}),
+                "x": ("INT", {"default": 0, "min": 0, "max": nodes.MAX_RESOLUTION}),
+                "y": ("INT", {"default": 0, "min": 0, "max": nodes.MAX_RESOLUTION}),
             },
         }
 

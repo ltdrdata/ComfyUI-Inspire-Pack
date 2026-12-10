@@ -67,7 +67,7 @@ in use. `python -m pytest` leaves them out unless they are named:
 
 ```bash
 cd tests
-INSPIRE_E2E_BASE_URL=http://127.0.0.1:18188 INSPIRE_E2E_ARTIFACTS=/tmp/inspire-e2e python -m pytest test_e2e_widget_catalog.py test_e2e_ui.py test_e2e_cache_bridge.py test_e2e_load_image.py test_e2e_global_seed.py
+INSPIRE_E2E_BASE_URL=http://127.0.0.1:18188 INSPIRE_E2E_ARTIFACTS=/tmp/inspire-e2e python -m pytest test_e2e_widget_catalog.py test_e2e_ui.py test_e2e_cache_bridge.py test_e2e_load_image.py test_e2e_global_seed.py test_e2e_composite_noise.py
 ```
 
 `test_e2e_widget_catalog.py` loads `workflows/all-inspire-nodes.json` and compares the widget names, order and values of
@@ -79,5 +79,6 @@ against intercepted requests. `test_e2e_cache_bridge.py` runs Cache Bridge (Insp
 on the CPU. `test_e2e_load_image.py` uploads a picture with transparent pixels to Load Image (Inspire) and compares the
 colors of the IMAGE with the file. `test_e2e_global_seed.py` runs Global Seed (Inspire) with Seed Logger (Inspire) and reads
 the seed of the run and the seed widget, also with the seed linked from a Primitive, runs the workflow of a run for each node
-again, and reads the box of Seed Logger after a batch of three prompts. Screenshots and traces go to
+again, and reads the box of Seed Logger after a batch of three prompts. `test_e2e_composite_noise.py` types 3 and 5
+into `x` and `y` of Composite Noise (Inspire) and reads the values it runs with. Screenshots and traces go to
 `INSPIRE_E2E_ARTIFACTS`.
