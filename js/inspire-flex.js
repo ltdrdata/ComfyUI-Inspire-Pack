@@ -61,28 +61,28 @@ export function register_concat_conditionings_with_multiplier_node(nodeType, nod
 }
 
 function ensure_splitter_outputs(node, output_name, value, type) {
-	if(node.outputs.length != (value + 1)) {
-		while(node.outputs.length != (value + 1)) {
-			if(node.outputs.length > value + 1) {
-				node.removeOutput(node.outputs.length-1);
-			}
-			else {
-				node.addOutput(`output${node.outputs.length+1}`, type);
-			}
+	while(node.outputs.length != (value + 1)) {
+		if(node.outputs.length > value + 1) {
+			node.removeOutput(node.outputs.length-1);
 		}
-
-		for(let i in node.outputs) {
-			let output = node.outputs[i];
-			output.name = `${output_name} ${parseInt(i)+1}`;
+		else {
+			node.addOutput(`output${node.outputs.length+1}`, type);
 		}
-
-		if(node.outputs[0].label == type || node.outputs[0].label == 'remained')
-			delete node.outputs[0].label;
-
-
-		let last_output = node.outputs[node.outputs.length-1];
-		last_output.name = 'remained';
 	}
+
+	// The page draws localized_name before name, and loads a workflow over the outputs of a new node: name every output each time.
+	for(let i in node.outputs) {
+		let output = node.outputs[i];
+		output.name = `${output_name} ${parseInt(i)+1}`;
+		delete output.localized_name;
+	}
+
+	if(node.outputs[0].label == type || node.outputs[0].label == 'remained')
+		delete node.outputs[0].label;
+
+
+	let last_output = node.outputs[node.outputs.length-1];
+	last_output.name = 'remained';
 }
 
 export function register_splitter(node, app) {

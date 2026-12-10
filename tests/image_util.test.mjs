@@ -3,34 +3,35 @@ import test from 'node:test';
 
 import { makeApp, makeNode, openPage } from './page.mjs';
 
-globalThis.Image = class { complete = true; src = ''; width = 8; height = 8; };
+globalThis.Image = class { complete = true; src = ''; width = 8; height = 8; naturalWidth = 8; naturalHeight = 8; };
 
 const INVALID_VALUE = 0x501;
-const DRAWS = { error: 0, bufferSize: 8 }, REFUSES_THE_PICTURE = { error: INVALID_VALUE, bufferSize: 8 }, SHRINKS_THE_CANVAS = { error: 0, bufferSize: 4 };
+const DRAWS = { error: 0 }, REFUSES_THE_PICTURE = { error: INVALID_VALUE }, SHRINKS_THE_CANVAS = { error: 0, bufferSize: 4 };
 const NO_WEBGL = null;
 let webgl = DRAWS;
 globalThis.document = {
     createElement() {
         let drawn, context;
-        const gl = ({ error, bufferSize }) => new Proxy({
-            NO_ERROR: 0, drawingBufferWidth: bufferSize, drawingBufferHeight: bufferSize, getError: () => error,
-            texImage2D: (...args) => { drawn = args.at(-1); },
-        }, { get: (target, name) => target[name] ?? (() => {}) });
-        return {
+        const canvas = {
             getContext(kind) {
                 if (kind === 'webgl' && webgl === NO_WEBGL)
                     return null;
                 context = kind;
                 return kind === 'webgl' ? gl(webgl) : { drawImage(image) { drawn = image; } };
             },
-            toDataURL: () => `data:image/png;base64,${context}:${drawn.src}`,
+            toDataURL: () => `data:image/png;base64,${context}:${drawn.src}:${canvas.width}x${canvas.height}`,
         };
+        const gl = ({ error, bufferSize }) => new Proxy({
+            NO_ERROR: 0, drawingBufferWidth: bufferSize ?? canvas.width, drawingBufferHeight: bufferSize ?? canvas.height, getError: () => error,
+            texImage2D: (...args) => { drawn = args.at(-1); },
+        }, { get: (target, name) => target[name] ?? (() => {}) });
+        return canvas;
     },
 };
 
 const STORED = 'data:image/png;base64,stored';
 const file = name => Object.assign(new Image(), { src: `/api/view?filename=${name}&type=input` });
-const copied = (name, context = 'webgl') => `data:image/png;base64,${context}:/api/view?filename=${name}&type=input`;
+const copied = (name, context = 'webgl', size = '8x8') => `data:image/png;base64,${context}:/api/view?filename=${name}&type=input:${size}`;
 const widget = (node, name) => node.widgets.find(w => w.name === name);
 
 async function loadImageNode(stored) {
@@ -103,4 +104,13 @@ for (const [reason, page] of [['has no WebGL', NO_WEBGL], ['has a GPU that refus
         const node = await loadImageNode();
         node.imgs = [file('pick.png')];
         assert.equal(widget(node, 'image_data').value, copied('pick.png', '2d'));
+    });
+
+for (const [renderer, page] of [['WebGL', DRAWS], ['a 2D canvas', NO_WEBGL]])
+    test(`the copy made with ${renderer} has the size of the picture, not the size the page shows it at`, async t => {
+        webgl = page;
+        t.after(() => { webgl = DRAWS; });
+        const node = await loadImageNode();
+        node.imgs = [Object.assign(file('pick.png'), { width: 254, height: 196, naturalWidth: 96, naturalHeight: 64 })];
+        assert.equal(widget(node, 'image_data').value, copied('pick.png', page === NO_WEBGL ? '2d' : 'webgl', '96x64'));
     });
