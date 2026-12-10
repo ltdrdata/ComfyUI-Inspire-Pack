@@ -70,6 +70,7 @@ class ListWrapper:
         else:
             self._data = list(data)
             self.aux = aux
+        self.dropped = 0
 
     def __getitem__(self, index):
         if isinstance(index, slice):
