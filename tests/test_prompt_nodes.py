@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from types import SimpleNamespace
 
@@ -60,10 +61,18 @@ def test_load_prompts_from_dir_reads_the_text_files_in_name_order(pack, prompts)
     node = pack.prompt_support.LoadPromptsFromDir
     assert "unit" in node.INPUT_TYPES()["required"]["prompt_dir"][0]
     loaded, count, _ = node.doit("unit", load_cap=0, start_index=0)
-    a = str(prompts / "unit" / "a.txt")
-    b = str(prompts / "unit" / "b.txt")
-    assert loaded == [("a tree", "fog", a), FROM_FILE[0], (FROM_FILE[1][0], FROM_FILE[1][1], b), FROM_FILE[2]]
+    assert loaded == [("a tree", "fog", "a.txt"), FROM_FILE[0], (FROM_FILE[1][0], FROM_FILE[1][1], "b.txt"), FROM_FILE[2]]
     assert count == 4
+
+
+def test_load_prompts_from_dir_names_a_prompt_without_name_by_its_file_in_the_folder(pack, prompts, tmp_path):
+    (prompts / "unit" / "birds").mkdir()
+    (prompts / "unit" / "birds" / "c.txt").write_text("positive:a bird\nnegative:rain\n", encoding="utf-8")
+    loaded, _, _ = pack.prompt_support.LoadPromptsFromDir.doit("unit", load_cap=0, start_index=0)
+    names = [prompt[2] for prompt in loaded]
+    assert names == ["a.txt", "fox", "b.txt", "dog", os.path.join("birds", "c.txt")]
+    for name in names:
+        pack.folder_paths.get_save_image_path(name, str(tmp_path / "output"), 8, 8)
 
 
 def test_load_prompts_from_dir_with_reload_on_changes_only_when_a_file_changes(pack, prompts):
@@ -86,6 +95,23 @@ def test_load_single_prompt_picks_one_by_index_and_the_last_beyond_the_end(pack,
     assert pack.prompt_support.LoadSinglePromptFromFile.doit("unit/b.txt", index) == ([expected],)
 
 
+@pytest.mark.parametrize("ending", ["---", "---\n", "  ---  \n\n"], ids=["without a line end", "with a line end", "with spaces and an empty line"])
+def test_a_separator_line_at_the_end_of_the_file_ends_the_last_prompt(pack, prompts, caplog, ending):
+    (prompts / "unit" / "end.txt").write_text(FILE + ending, encoding="utf-8")
+    (prompts / "end").mkdir()
+    (prompts / "end" / "end.txt").write_text(FILE + ending, encoding="utf-8")
+    expected = [prompt[:2] for prompt in FROM_FILE]
+
+    with caplog.at_level(logging.WARNING):
+        loaded, count, _ = pack.prompt_support.LoadPromptsFromFile.doit("unit/end.txt", load_cap=0, start_index=0)
+        assert ([prompt[:2] for prompt in loaded], count) == (expected, 3)
+        loaded, count, _ = pack.prompt_support.LoadPromptsFromDir.doit("end", load_cap=0, start_index=0)
+        assert ([prompt[:2] for prompt in loaded], count) == (expected, 3)
+        for index in (2, 3, 9):
+            assert pack.prompt_support.LoadSinglePromptFromFile.doit("unit/end.txt", index) == ([FROM_FILE[2]],)
+    assert caplog.messages == []
+
+
 HAND_WRITTEN = [
     ("a block without a negative", "positive:a cat\nnegative:dark\n---\npositive:a dog\n---\npositive:a bird\nnegative:noisy\n",
      [("a cat", "dark"), ("a dog", ""), ("a bird", "noisy")]),
@@ -93,6 +119,7 @@ HAND_WRITTEN = [
     ("a byte order mark", "\ufeffpositive:a cat\nnegative:dark\n---\npositive:a dog\nnegative:noisy\n", [("a cat", "dark"), ("a dog", "noisy")]),
     ("an empty first line", "\npositive:a cat\nnegative:dark\n---\npositive:a dog\nnegative:noisy\n", [("a cat", "dark"), ("a dog", "noisy")]),
     ("capital letters in the keys", "Positive:a cat\nNegative:dark\n---\nPOSITIVE:a dog\nNEGATIVE:noisy\n", [("a cat", "dark"), ("a dog", "noisy")]),
+    ("a separator line at the end", "positive:a cat\nnegative:dark\n---\npositive:a dog\nnegative:noisy\n---", [("a cat", "dark"), ("a dog", "noisy")]),
 ]
 
 

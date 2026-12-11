@@ -58,6 +58,13 @@ def parse_prompt(text, default_name):
     return (matches.group('positive') or '').strip(), (matches.group('negative') or '').strip(), (matches.group('name') or '').strip() or default_name
 
 
+def split_prompts(text):
+    prompts = re.split(r'\n\s*-+\s*(?:\n|$)', text)
+    while len(prompts) > 1 and not prompts[-1].strip():
+        prompts.pop()
+    return prompts
+
+
 class LoadPromptsFromDir:
     @classmethod
     def INPUT_TYPES(cls):
@@ -130,20 +137,21 @@ class LoadPromptsFromDir:
             for root, dirs, files in os.walk(x):
                 for file in files:
                     if file.endswith(".txt"):
-                        prompt_files.append(os.path.join(root, file))
+                        file_name = os.path.join(root, file)
+                        prompt_files.append((file_name, os.path.relpath(file_name, x)))
 
         prompt_files.sort()
 
         prompts = []
-        for file_name in prompt_files:
+        for file_name, default_name in prompt_files:
             logging.info(f"file_name: {file_name}")
             try:
                 with open(file_name, "r", encoding="utf-8-sig") as file:
                     prompt_data = file.read()
-                    prompt_list = re.split(r'\n\s*-+\s*\n', prompt_data)
+                    prompt_list = split_prompts(prompt_data)
 
                     for prompt in prompt_list:
-                        result_tuple = parse_prompt(prompt, file_name)
+                        result_tuple = parse_prompt(prompt, default_name)
 
                         if result_tuple:
                             prompts.append(result_tuple)
@@ -254,7 +262,7 @@ class LoadPromptsFromFile:
             else:
                 prompt_data = text_data_opt
 
-            prompt_list = re.split(r'\n\s*-+\s*\n', prompt_data)
+            prompt_list = split_prompts(prompt_data)
 
             for p in prompt_list:
                 result_tuple = parse_prompt(p, prompt_file)
@@ -334,7 +342,7 @@ class LoadSinglePromptFromFile:
             else:
                 prompt_data = text_data_opt
 
-            prompt_list = re.split(r'\n\s*-+\s*\n', prompt_data)
+            prompt_list = split_prompts(prompt_data)
             try:
                 prompt = prompt_list[index]
             except Exception:
