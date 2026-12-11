@@ -210,6 +210,11 @@ def test_the_shared_text_encoder_loader_keeps_its_cache_key_and_modes(pack, text
     assert len(text_encoders) == 3
 
 
+def test_show_cached_info_lists_a_shared_text_encoder_under_the_tag_clip(pack, text_encoders):
+    _, key = pack.backend_support.LoadTextEncoderShared().doit("clip_l.safetensors", "None", "None", "stable_diffusion", "")
+    assert f"{key}: clip\n" in pack.backend_support.ShowCachedInfo.get_data()
+
+
 class Source:
     made = []
 
@@ -357,3 +362,18 @@ def test_retrieve_backend_data_runs_again_after_the_cache_bridge_stores(bridge):
     assert bridge.retrieve() == (None, set())
     bridge.queue(True, "B")
     assert bridge.retrieve() == (B, {"retrieve", "after"})
+
+
+def test_retrieve_backend_data_gives_nothing_after_its_key_is_removed(pack, bridge):
+    pack.backend_support.CacheBackendData.doit("unit bridge", "unit", "A")
+    assert bridge.retrieve() == (["A"], {"retrieve", "after"})
+    assert bridge.retrieve() == (None, set())
+    pack.backend_support.RemoveBackendData.doit("unit bridge")
+    assert bridge.retrieve() == ([None], {"retrieve", "after"})
+    assert bridge.retrieve() == (None, set())
+
+
+def test_retrieve_backend_data_gives_the_data_stored_after_it_found_nothing(pack, bridge):
+    assert bridge.retrieve() == ([None], {"retrieve", "after"})
+    pack.backend_support.CacheBackendData.doit("unit bridge", "unit", "A")
+    assert bridge.retrieve() == (["A"], {"retrieve", "after"})

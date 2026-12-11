@@ -27,29 +27,24 @@ class FloatRange:
         if start == stop or step == 0:
             return ([start], )
 
-        reverse = False
         if start > stop:
-            reverse = True
-            start, stop = stop, start
+            step = -step
 
+        # x carries the rounding of every step; the widgets hold 9 decimals, so a value within 1e-10 of stop is stop.
         res = []
         x = start
-        last = x
-        remaining = limit
-        while x <= stop and remaining > 0:
+        while abs(x - start) < abs(stop - start) + 1e-10 and len(res) < limit:
             res.append(x)
-            last = x
-            remaining -= 1
             x += step
 
-        if ensure_end and last != stop:
-            if len(res) >= limit:
-                res.pop()
+        if ensure_end:
+            if abs(stop - res[-1]) < 1e-10:
+                res[-1] = stop
+            else:
+                if len(res) >= limit:
+                    res.pop()
 
-            res.append(stop)
-
-        if reverse:
-            res.reverse()
+                res.append(stop)
 
         return (res, )
 
@@ -191,7 +186,8 @@ class ForeachListEnd:
             if remained_list.aux[1] is None:
                 remained_list.aux = (remained_list.aux[0], unique_id)
 
-            update_node_status(remained_list.aux[1], f"{(remained_list.aux[0]-len(remained_list))}/{remained_list.aux[0]} steps", (remained_list.aux[0]-len(remained_list))/remained_list.aux[0])
+            done = remained_list.aux[0] - len(remained_list) - remained_list.dropped
+            update_node_status(remained_list.aux[1], f"{done}/{remained_list.aux[0]} steps", done/remained_list.aux[0])
         else:
             logging.warning("[Inspire Pack] ForeachListEnd: `remained_list` did not come from ForeachList.")
 
@@ -266,6 +262,7 @@ class DropItems:
         l = ListWrapper([])
         if hasattr(item_list, 'aux'):
             l.aux = item_list.aux
+            l.dropped = len(item_list)
         else:
             logging.warning("[Inspire Pack] DropItems: `item_list` did not come from ForeachList.")
 
