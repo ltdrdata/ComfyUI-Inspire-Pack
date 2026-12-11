@@ -1,7 +1,10 @@
 import inspect
+import os
+from types import SimpleNamespace
 
 import pytest
 import torch
+from aiohttp import web
 
 AUX_URL = "https://github.com/Fannovel16/comfyui_controlnet_aux"
 OUTPUT = torch.zeros(1, 8, 8, 3)
@@ -148,7 +151,58 @@ def facemesh(monkeypatch):
 def test_the_mediapipe_detector_detects_with_the_detailer_hook_the_detector_segs_nodes_pass_in_its_place(pack, run, facemesh, index, bbox_fill):
     detectors = [detector for [detector] in run(pack.segs_support.MediaPipeFaceMeshDetectorProvider, **DETECTOR_WIDGETS)]
     # BBOX Detector (SEGS) and SEGM Detector (SEGS) of the Impact Pack pass detailer_hook as the sixth argument
-    assert detectors[index].detect(picture(), 0.5, 10, 3.0, 10, object()) is FACEMESH_SEGS
+    assert detectors[index].detect(picture(), 0.5, 10, 3.0, 10, None) is FACEMESH_SEGS
     assert facemesh == [("MediaPipe-FaceMeshPreprocessor", {"max_faces": 10, "min_confidence": 0.5, "resolution": 128}),
                         ("MediaPipeFaceMeshToSEGS", {"crop_factor": 3.0, "bbox_fill": bbox_fill, "crop_min_size": None,
                                                      "drop_size": 10, "dilation": 10, "face": True})]
+
+
+def test_the_mediapipe_detector_asks_for_a_newer_impact_pack_for_a_detailer_hook_it_cannot_apply(pack, run, facemesh, monkeypatch):
+    import nodes
+    monkeypatch.delitem(nodes.NODE_CLASS_MAPPINGS, "ImpactSEGSApplyCropRegionHook", raising=False)
+    [[detector], _] = run(pack.segs_support.MediaPipeFaceMeshDetectorProvider, **DETECTOR_WIDGETS)
+    with pytest.raises(Exception, match="update 'ComfyUI-Impact-Pack' to V9.4 or later"):
+        detector.detect(picture(), 0.5, 10, 3.0, 10, object())
+
+
+@pytest.fixture
+def impact_detection(pack, monkeypatch):
+    """The SEGS code and the detailer hooks of the Impact Pack at INSPIRE_IMPACT_ROOT, and a face mesh preprocessor that draws one
+    face of 40 x 20 pixels in the face colour of MediaPipe."""
+    import nodes
+    impact_root = os.environ.get("INSPIRE_IMPACT_ROOT")
+    if not impact_root:
+        pytest.skip("Set INSPIRE_IMPACT_ROOT to an Impact Pack checkout to run the detector with its SEGS nodes and hooks.")
+    monkeypatch.syspath_prepend(os.path.join(impact_root, "modules"))
+    # the Impact Pack adds its routes to the server when it is imported: give it a server of its own, not the one of this pack's routes
+    monkeypatch.setattr(pack.server.PromptServer, "instance", type(pack.prompt_server)(web.RouteTableDef(), []))
+    from impact import core, hooks, segs_nodes
+
+    face = torch.zeros(1, 128, 160, 3)
+    face[0, 34:54, 60:100] = torch.tensor([0x0A, 0xC8, 0x0A]) / 255.0
+
+    class Preprocessor:
+        def detect(self, image, max_faces=10, min_confidence=0.5, resolution=512):
+            return (face,)
+
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "MediaPipe-FaceMeshPreprocessor", Preprocessor)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "MediaPipeFaceMeshToSEGS", segs_nodes.MediaPipeFaceMeshToSEGS)
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "ImpactSEGSApplyCropRegionHook", segs_nodes.SEGSApplyCropRegionHook)
+    return SimpleNamespace(core=core, hooks=hooks, mask=face[..., 1] == 0xC8 / 255.0)
+
+
+@pytest.mark.parametrize("hook", ["CropRegionEqualMarginHook", "CropRegionXYFactorDetailerHook", "SEGSRoundCornersDetailerHook", "SEGSLabelFilterDetailerHook"])
+@pytest.mark.parametrize("index,bbox_fill", [(0, True), (1, False)])
+def test_the_mediapipe_detector_applies_a_detailer_hook_as_the_detectors_of_the_impact_pack_do(pack, run, impact_detection, hook, index, bbox_fill):
+    detailer_hook = {"CropRegionEqualMarginHook": lambda hooks: hooks.CropRegionEqualMarginHook(),
+                     "CropRegionXYFactorDetailerHook": lambda hooks: hooks.CropRegionXYFactorDetailerHook(1.5, 4.0),
+                     "SEGSRoundCornersDetailerHook": lambda hooks: hooks.SEGSRoundCornersDetailerHook(6),
+                     "SEGSLabelFilterDetailerHook": lambda hooks: hooks.SEGSLabelFilterDetailerHook("mouth")}[hook](impact_detection.hooks)
+    detectors = [detector for [detector] in run(pack.segs_support.MediaPipeFaceMeshDetectorProvider, **DETECTOR_WIDGETS)]
+    shape, segs = detectors[index].detect(torch.rand(1, 128, 160, 3), 0.5, 0, 3.0, 10, detailer_hook)
+    expected_shape, expected = detailer_hook.post_detection(impact_detection.core.mask_to_segs(impact_detection.mask.numpy().astype("float32"), False, 3.0, bbox_fill, 10,
+                                                                                               "face", detailer_hook=detailer_hook))
+    assert shape == expected_shape == (128, 160)
+    assert [(list(seg.crop_region), seg.bbox, seg.label) for seg in segs] == [(list(seg.crop_region), seg.bbox, seg.label) for seg in expected]
+    assert all((seg.cropped_mask == other.cropped_mask).all() for seg, other in zip(segs, expected))
+    assert len(expected) == (0 if hook == "SEGSLabelFilterDetailerHook" else 1)

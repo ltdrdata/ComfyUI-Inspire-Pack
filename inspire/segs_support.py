@@ -47,6 +47,13 @@ class MediaPipeFaceMeshDetector:
                               self.face, self.mouth, self.left_eyebrow, self.left_eye, self.left_pupil,
                               self.right_eyebrow, self.right_eye, self.right_pupil)[0]
 
+        if detailer_hook is not None:
+            if 'ImpactSEGSApplyCropRegionHook' not in nodes.NODE_CLASS_MAPPINGS:
+                raise Exception("[ERROR] To use a detailer_hook with MediaPipeFaceMeshDetector, update 'ComfyUI-Impact-Pack' to V9.4 or later")
+            segs = nodes.NODE_CLASS_MAPPINGS['ImpactSEGSApplyCropRegionHook']().doit(segs, detailer_hook)[0]
+            if hasattr(detailer_hook, "post_detection"):
+                segs = detailer_hook.post_detection(segs)
+
         return segs
 
     def setAux(self, x):
