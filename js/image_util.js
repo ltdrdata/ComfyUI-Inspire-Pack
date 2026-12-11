@@ -9,8 +9,8 @@ function load_image(str) {
 // A 2D canvas keeps each color multiplied by its alpha, which loses the color of a transparent pixel. WebGL keeps the color.
 function copy_with_colors_of_transparent_pixels(image) {
 	const canvas = document.createElement('canvas');
-	canvas.width = image.width;
-	canvas.height = image.height;
+	canvas.width = image.naturalWidth;
+	canvas.height = image.naturalHeight;
 	const gl = canvas.getContext('webgl', { premultipliedAlpha: false });
 	if(!gl)
 		return;
@@ -40,7 +40,7 @@ function copy_with_colors_of_transparent_pixels(image) {
 	gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
 	gl.drawArrays(gl.TRIANGLES, 0, 3);
 	// A picture over the size limit of the GPU is not drawn.
-	const drawn = gl.getError() == gl.NO_ERROR && gl.drawingBufferWidth == image.width && gl.drawingBufferHeight == image.height;
+	const drawn = gl.getError() == gl.NO_ERROR && gl.drawingBufferWidth == image.naturalWidth && gl.drawingBufferHeight == image.naturalHeight;
 	const copy = drawn ? canvas.toDataURL('image/png') : undefined;
 	// The browser drops the oldest WebGL context of the page when too many are open.
 	gl.getExtension('WEBGL_lose_context')?.loseContext();
@@ -86,11 +86,11 @@ app.registerExtension({
 				var base64Image = copy_with_colors_of_transparent_pixels(v[0]);
 				if(!base64Image) {
 					var canvas = document.createElement('canvas');
-					canvas.width = v[0].width;
-					canvas.height = v[0].height;
+					canvas.width = v[0].naturalWidth;
+					canvas.height = v[0].naturalHeight;
 
 					var context = canvas.getContext('2d');
-					context.drawImage(v[0], 0, 0, v[0].width, v[0].height);
+					context.drawImage(v[0], 0, 0);
 
 					base64Image = canvas.toDataURL('image/png');
 				}

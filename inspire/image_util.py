@@ -298,10 +298,10 @@ class ChangeImageBatchSize:
     def resize_tensor(input_tensor, batch_size, mode):
         if mode == "simple":
             if len(input_tensor) < batch_size:
-                last_frame = input_tensor[-1].unsqueeze(0).expand(batch_size - len(input_tensor), -1, -1, -1)
+                last_frame = input_tensor[-1:].expand(batch_size - len(input_tensor), *input_tensor.shape[1:])
                 output_tensor = torch.concat((input_tensor, last_frame), dim=0)
             else:
-                output_tensor = input_tensor[:batch_size, :, :, :]
+                output_tensor = input_tensor[:batch_size]
             return output_tensor
         else:
             logging.warning(f"[Inspire Pack] ChangeImage(Latent)BatchSize: Unknown mode `{mode}` - ignored")
@@ -334,6 +334,11 @@ class ChangeLatentBatchSize:
         samples = res_latent['samples']
         samples = ChangeImageBatchSize.resize_tensor(samples, batch_size, mode)
         res_latent['samples'] = samples
+        if 'noise_mask' in latent and len(latent['noise_mask']) > 1:
+            noise_mask = comfy.utils.repeat_to_batch_size(latent['noise_mask'], len(latent['samples']))
+            res_latent['noise_mask'] = ChangeImageBatchSize.resize_tensor(noise_mask, batch_size, mode)
+        if 'batch_index' in latent:
+            res_latent['batch_index'] = latent['batch_index'][:batch_size]
         return (res_latent,)
 
 
@@ -382,6 +387,16 @@ class LatentBatchSplitter:
 
     CATEGORY = "InspirePack/Util"
 
+    @staticmethod
+    def latent_items(latent, start, end):
+        items = latent.copy()
+        items['samples'] = latent['samples'][start:end]
+        if 'noise_mask' in latent and len(latent['noise_mask']) > 1:
+            items['noise_mask'] = comfy.utils.repeat_to_batch_size(latent['noise_mask'], len(latent['samples']))[start:end]
+        if 'batch_index' in latent:
+            items['batch_index'] = latent['batch_index'][start:end]
+        return items
+
     def doit(self, latent, split_count):
         samples = latent['samples']
 
@@ -389,12 +404,7 @@ class LatentBatchSplitter:
         del latent_base['samples']
 
         cnt = min(split_count, len(samples))
-        res = []
-
-        for single_samples in samples[:cnt]:
-            item = latent_base.copy()
-            item['samples'] = single_samples.unsqueeze(0)
-            res.append(item)
+        res = [self.latent_items(latent, i, i + 1) for i in range(cnt)]
 
         if split_count >= len(samples):
             lack_cnt = split_count - cnt + 1  # including remained
@@ -405,10 +415,7 @@ class LatentBatchSplitter:
                 res.append(item)
 
         elif cnt < len(samples):
-            remained_cnt = len(samples) - cnt
-            remained_latent = latent_base.copy()
-            remained_latent['samples'] = samples[-remained_cnt:]
-            res.append(remained_latent)
+            res.append(self.latent_items(latent, cnt, len(samples)))
 
         return tuple(res)
 
@@ -456,7 +463,7 @@ class ColorMapToMasks:
         masks = None
 
         for color in top_colors:
-            this_mask = create_mask(color_map, color)
+            this_mask = create_mask(color_map[:1], color)
             if masks is None:
                 masks = this_mask
             else:
