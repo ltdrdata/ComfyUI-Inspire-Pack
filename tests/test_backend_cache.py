@@ -210,6 +210,18 @@ def test_the_shared_text_encoder_loader_keeps_its_cache_key_and_modes(pack, text
     assert len(text_encoders) == 3
 
 
+def test_a_shared_loader_set_to_read_only_stops_at_a_key_that_is_not_cached_and_loads_nothing(pack, text_encoders, monkeypatch):
+    nodes = pack.backend_support
+    loaded = []
+    monkeypatch.setattr(nodes.CheckpointLoaderSimpleShared, "load_checkpoint", lambda self, ckpt_name: loaded.append(ckpt_name))
+    monkeypatch.setattr(nodes.LoadDiffusionModelShared, "load_unet", lambda self, unet_name, weight_dtype: loaded.append(unet_name))
+    for loader, inputs in ((nodes.CheckpointLoaderSimpleShared, ("unit.safetensors",)), (nodes.LoadDiffusionModelShared, ("unit.safetensors", "default")),
+                           (nodes.LoadTextEncoderShared, ("clip_l.safetensors", "None", "None", "stable_diffusion"))):
+        with pytest.raises(Exception, match="Nothing is cached under 'no such key'"):
+            loader().doit(*inputs, " no such key ", "Read Only")
+    assert loaded == [] and text_encoders == [] and "no such key" not in nodes.cache
+
+
 def test_show_cached_info_lists_a_shared_text_encoder_under_the_tag_clip(pack, text_encoders):
     _, key = pack.backend_support.LoadTextEncoderShared().doit("clip_l.safetensors", "None", "None", "stable_diffusion", "")
     assert f"{key}: clip\n" in pack.backend_support.ShowCachedInfo.get_data()
