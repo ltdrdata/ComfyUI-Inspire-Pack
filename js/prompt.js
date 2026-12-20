@@ -272,41 +272,47 @@ app.registerExtension({
 			const preset_widget = node.widgets[node.widgets.findIndex(obj => obj.name === 'preset')];
 			const category_widget = node.widgets[node.widgets.findIndex(obj => obj.name === 'category')];
 
-			Object.defineProperty(preset_widget.options, "values", {
-				set: (x) => {},
-				get: () => {
-					get_prompt_builder_items(category_widget.value);
-					if(pb_cache[category_widget.value] == undefined) {
-						return ["#PRESET"];
-					}
-					return pb_cache[category_widget.value];
+			const loading = new Set();
+
+			const get_presets = () => {
+				const category = category_widget.value;
+				if(pb_cache[category])
+					return ["#PRESET", ...pb_cache[category]];
+
+				if(!loading.has(category)) {
+					loading.add(category);
+					get_prompt_builder_items(category)
+						.then(refresh_presets)
+						.catch((error) => console.error("[Inspire Pack] Failed to load the presets:", error))
+						.finally(() => loading.delete(category));
 				}
-			});
+				return ["#PRESET"];
+			};
 
-            preset_widget.callback = () => {
-                const preset = node._preset_value;
-                node._preset_value = undefined;
-                if(preset === undefined)
-                    return;
+			// Nodes 2.0 reads the object that was assigned to `options`, not properties redefined on it later.
+			// Assigning it again also makes the page read the list again.
+			const refresh_presets = () => {
+				preset_widget.options = { ...preset_widget.options, values: get_presets };
+			};
+			refresh_presets();
 
-                if(node.widgets[2].value) {
-                    node.widgets[2].value += ', ';
-                }
+			preset_widget.callback = (preset) => {
+				if(!preset || preset === "#PRESET")
+					return;
 
-                const y = preset.split(':');
-                if(y.length == 2)
-                    node.widgets[2].value += y[1].trim();
-                else
-                    node.widgets[2].value += preset.trim();
-            }
+				if(node.widgets[2].value) {
+					node.widgets[2].value += ', ';
+				}
 
-			Object.defineProperty(preset_widget, "value", {
-				set: (value) => {
-                    if (value !== "#PRESET")
-                        node._preset_value = value;
-				},
-				get: () => { return '#PRESET'; }
-			});
+				const y = preset.split(':');
+				if(y.length == 2)
+					node.widgets[2].value += y[1].trim();
+				else
+					node.widgets[2].value += preset.trim();
+
+				// back to the label once the page has stored the pick, so the same preset can be picked again
+				queueMicrotask(() => { preset_widget.value = "#PRESET"; });
+			};
 
 			preset_widget.serializeValue = (workflowNode, widgetIndex) => { return "#PRESET"; };
 		}

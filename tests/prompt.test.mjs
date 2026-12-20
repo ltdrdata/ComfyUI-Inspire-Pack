@@ -119,16 +119,48 @@ test('prompt builder: the presets of the category come from the server and a pic
     const { create, fetched } = await page({ presets: { 'Angle of View': ['Close-Up', 'camera:From Above'] } });
     const node = create('PromptBuilder //Inspire', { category: 'Angle of View', text: '' });
     const preset = widget(node, 'preset');
-    assert.deepEqual(preset.options.values, ['#PRESET']);
+    assert.deepEqual(preset.options.values(), ['#PRESET']);
+    assert.deepEqual(preset.options.values(), ['#PRESET']);
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(fetched, ['/inspire/prompt_builder?category=Angle of View']);
-    assert.deepEqual(preset.options.values, ['Close-Up', 'camera:From Above']);
+    assert.deepEqual(preset.options.values(), ['#PRESET', 'Close-Up', 'camera:From Above']);
     assert.equal(fetched.length, 1);
     await pick(node, 'preset', 'Close-Up', 'label');
     await pick(node, 'preset', 'camera:From Above');
     assert.equal(widget(node, 'text').value, 'Close-Up, From Above');
     assert.equal(preset.value, '#PRESET');
     assert.equal(preset.serializeValue(), '#PRESET');
+});
+
+test('prompt builder: the presets reach a page that reads the assigned options object, as Nodes 2.0 does', async () => {
+    const app_page = await page({ presets: { 'Angle of View': ['Close-Up'] } });
+    const node = makeNode('PromptBuilder //Inspire', { category: 'Angle of View', text: '' });
+    const preset = widget(node, 'preset');
+    let assigned, wrapper, assignments = 0;
+    Object.defineProperty(preset, 'options', {
+        get: () => wrapper,
+        set: options => { assigned = options; wrapper = { ...options }; assignments += 1; },
+    });
+    preset.options = { values: ['#PRESET'] };
+    const read = () => typeof assigned.values === 'function' ? assigned.values() : assigned.values;
+
+    app_page.app.extensions[0].nodeCreated(node, app_page.app);
+    assert.deepEqual(read(), ['#PRESET']);
+    const before = assignments;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(read(), ['#PRESET', 'Close-Up']);
+    assert.equal(assignments, before + 1);
+});
+
+test('prompt builder: the same preset can be picked again and a call without a pick adds nothing', async () => {
+    const { create } = await page();
+    const node = create('PromptBuilder //Inspire', { text: '' });
+    await pick(node, 'preset', 'Close-Up');
+    assert.equal(widget(node, 'preset').value, '#PRESET');
+    await widget(node, 'preset').callback('#PRESET');
+    await widget(node, 'preset').callback();
+    await pick(node, 'preset', 'Close-Up');
+    assert.equal(widget(node, 'text').value, 'Close-Up, Close-Up');
 });
 
 test('seed explorer: the button adds the additional seed with its strength', async () => {
