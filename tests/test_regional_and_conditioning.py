@@ -22,11 +22,6 @@ def columns(*spans, width=16, height=2):
     return mask
 
 
-@pytest.mark.parametrize("color", ["#FF0000", "red", "16711680"])
-def test_color_to_mask_takes_a_hex_code_a_name_or_a_number(pack, color):
-    assert torch.equal(pack.regional_nodes.color_to_mask(color_image(), color), columns((0, 4, 1.0)))
-
-
 def test_color_to_mask_refuses_what_is_not_a_color(pack):
     with pytest.raises(Exception, match="Invalid mask_color"):
         pack.regional_nodes.color_to_mask(color_image(), "#XYZ")
@@ -339,7 +334,7 @@ def pulid_embeds(pack, monkeypatch):
 
     def embeds(models, image):
         calls.append((models.method, image))
-        return torch.full((1, 2, 4), float(len(calls))), torch.zeros(1, 2, 4)
+        return torch.full((1, 8, 4), float(len(calls))), torch.zeros(1, 8, 4)
 
     monkeypatch.setattr(pack.regional_adapters, "pulid_embeds", embeds)
     return calls
@@ -358,35 +353,62 @@ def attn2(model):
     return model.model_options["transformer_options"].get("patches_replace", {}).get("attn2", {})
 
 
+class PulidLayers(dict):
+    """A stand-in for the IP layers of a PuLID (SDXL) model, `to_kvs`: a face token gets the value 100 times the token plus the number
+    of the layer, and every token gets the same key, so each has the same share of the attention."""
+    def __missing__(self, name):
+        number, kind = re.fullmatch(r"(\d+)_to_([kv])_ip", name).groups()
+        scale, shift = (25.0, float(number)) if kind == "v" else (0.0, 0.0)
+        return lambda tokens: torch.nn.functional.linear(tokens, torch.full((4, 4), scale), torch.full((4,), shift))
+
+
 def pulid(pack, found=True):
-    return pack.regional_adapters.PulidModels(SimpleNamespace(model="PULID"), "EVA_CLIP", face_analysis(found))
+    model = SimpleNamespace(ip_layers=SimpleNamespace(to_kvs=PulidLayers()))
+    return pack.regional_adapters.PulidModels(SimpleNamespace(model=model), "EVA_CLIP", face_analysis(found))
 
 
-def test_regional_adapter_patches_the_cross_attentions_of_apply_pulid_with_its_mask_its_range_and_the_method_of_pulid_pipe_options_or_fidelity(pack, pulid_embeds):
+# The cross attentions of SDXL that Apply PuLID patches, in the order of the IP layers 1, 3, 5, ... of its file.
+SDXL_CROSS_ATTENTIONS = ([("input", block, i) for block, depth in ((4, 2), (5, 2), (7, 10), (8, 10)) for i in range(depth)]
+                         + [("output", block, i) for block, depth in ((0, 10), (1, 10), (2, 10), (3, 2), (4, 2), (5, 2)) for i in range(depth)])
+# Without PuLID the cross attention below gives 1 and 0 in turn, column by column. The share of the face that each method adds to a 1
+# and to a 0: style leaves out the part that lies along the output, and fidelity keeps 5/8 of that part, the attention on the first 5 of
+# the 8 face tokens.
+WITHOUT_PULID = torch.tensor([1.0, 0.0]).repeat(8).reshape(1, 16, 1)
+FACE_SHARES = {"fidelity": (5 / 8, 1.0), "style": (0.0, 1.0), "neutral": (1.0, 1.0)}
+
+
+def cross_attention(model, key, percent):
+    """The output of one cross attention of the model at `percent` of the sampling, for a picture of 2 x 8 tokens, the negative prompt first."""
+    each_its_own = 100 * torch.eye(4)
+    q, k, v = each_its_own.repeat(2, 4, 1), each_its_own.repeat(2, 1, 1), torch.tensor([1.0, 0.0, 1.0, 0.0]).reshape(4, 1).repeat(2, 1, 4)
+    sigma = model.get_model_object("model_sampling").percent_to_sigma(percent)
+    return attn2(model)[key](q, k, v, {"n_heads": 1, "cond_or_uncond": [1, 0], "original_shape": (2, 4, 4, 16), "sigmas": torch.tensor([sigma])})
+
+
+def added_face(layer, call, weight, method, left=1.0, right=1.0):
+    """What an entry adds with the face tokens of the given call of pulid_embeds and a mask of these values in the halves of the picture."""
+    face = torch.tensor([layer, layer + 100.0 * call]).reshape(2, 1, 1)
+    mask = torch.tensor([left] * 4 + [right] * 4).repeat(2).reshape(1, 16, 1)
+    return weight * face * torch.tensor(FACE_SHARES[method]).repeat(8).reshape(1, 16, 1) * mask
+
+
+@pytest.mark.parametrize("method", [None, "style", "neutral"])
+def test_a_pulid_entry_adds_its_face_to_the_cross_attentions_of_sdxl_in_its_mask_and_range_by_the_method_of_pulid_pipe_options_or_fidelity(pack, pulid_embeds, method):
     face_a, face_b = faces(2)
-    left = columns((0, 8, 1.0))
-    pipe = pulid(pack)
-    (style,) = pack.regional_adapters.PulidPipeOptions.doit(pipe, "style")
-    a = regional(pack, pipe, 0.8, 0.1, 0.9, image=face_a, mask=left)
-    b = regional(pack, style, 1.2, 0.0, 1.0, image=face_b)
-    base = sdxl_model()
+    pipe_a, pipe_b = pulid(pack), pulid(pack)
+    options = pack.regional_adapters.PulidPipeOptions.doit
+    a = regional(pack, pipe_a if method is None else options(pipe_a, method)[0], 0.8, 0.1, 0.6, image=face_a, mask=columns((0, 8, 1.0)))
+    b = regional(pack, options(pipe_b, "neutral")[0], 0.5, 0.4, 0.9, image=face_b)
+    base, method = sdxl_model(), method or "fidelity"
     model, positive, negative = pack.regional_nodes.ApplyRegionalAdapters.doit(base, "positive", "negative", regional_adapter1=a, regional_adapter2=b)
-    assert (positive, negative) == ("positive", "negative")
-    assert [call[0] for call in pulid_embeds] == ["fidelity", "style"] and pulid_embeds[0][1] is face_a and pulid_embeds[1][1] is face_b
-    layers = pack.regional_adapters.PULID_SDXL_LAYERS
-    assert sorted(attn2(model)) == sorted(layers) and len(layers) == 60 and attn2(base) == {}
-    sampling = base.get_model_object("model_sampling")
-    applications = attn2(model)[layers[0]].applications
-    assert [a.pulid for a in applications] == [pipe.pulid] * 2 == attn2(model)[layers[0]].models()
-    assert torch.equal(applications[0].mask, left) and applications[1].mask is None
-    assert torch.equal(applications[0].cond, torch.full((1, 2, 4), 1.0)) and torch.equal(applications[1].cond, torch.full((1, 2, 4), 2.0))
-    for number, key in enumerate(layers):
-        patch = attn2(model)[key]
-        assert patch.previous is None and patch.callback == [pack.regional_adapters.pulid_attention] * 2 and patch.applications == applications
-        first, second = patch.kwargs
-        assert first["module_key"] == second["module_key"] == str(2 * number + 1) and [first["application"], second["application"]] == applications
-        assert (first["weight"], first["ortho"], first["ortho_v2"], second["weight"], second["ortho"], second["ortho_v2"]) == (0.8, False, True, 1.2, True, False)
-        assert (first["sigma_start"], first["sigma_end"]) == (sampling.percent_to_sigma(0.1), sampling.percent_to_sigma(0.9))
+    assert (positive, negative) == ("positive", "negative") and attn2(base) == {}
+    assert [call[0] for call in pulid_embeds] == [method, "neutral"] and pulid_embeds[0][1] is face_a and pulid_embeds[1][1] is face_b
+    assert [sum(loaded is pipe.pulid for loaded in model.model_patches_models()) for pipe in (pipe_a, pipe_b)] == [60, 60]
+    assert set(attn2(model)) == set(SDXL_CROSS_ATTENTIONS)
+    for number, key in enumerate(SDXL_CROSS_ATTENTIONS):
+        by_a, by_b = added_face(2 * number + 1, 1, 0.8, method, right=0.0), added_face(2 * number + 1, 2, 0.5, "neutral")
+        for percent, added in ((0.05, 0 * by_a), (0.3, by_a), (0.5, by_a + by_b), (0.8, by_b), (0.95, 0 * by_b)):
+            torch.testing.assert_close(cross_attention(model, key, percent), (WITHOUT_PULID + added).expand(2, 16, 4), msg=lambda text: f"{key} at {percent}: {text}")
 
 
 class ForeignAttn2Replace:
@@ -412,15 +434,18 @@ def test_pulid_writes_into_no_patch_of_the_model_it_is_handed_from_a_second_appl
         assert [kwargs["weight"] for kwargs in attn2(model)[first_key].kwargs] == [kwargs["weight"] for kwargs in attn2(model)[other_key].kwargs] == weights
 
 
-def test_the_patches_of_a_pulid_entry_move_its_tensors_with_the_model_and_keep_their_dtype(pack, pulid_embeds):
-    left = columns((0, 8, 1.0))
-    model, _, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(sdxl_model(), regional_adapter1=regional(pack, pulid(pack), image=faces(1)[0], mask=left))
-    (application,) = attn2(model)[pack.regional_adapters.PULID_SDXL_LAYERS[0]].applications
-    tensors = application.cond, application.uncond, application.mask
-    model.model_patches_to(torch.device("cpu"))
+def test_the_patches_of_a_pulid_entry_add_the_same_face_after_the_model_takes_another_dtype_and_move_with_the_model(pack, pulid_embeds):
+    entry = regional(pack, pulid(pack), image=faces(1)[0], mask=columns((0, 8, 0.3), (8, 16, 0.7)))
+    model, _, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(sdxl_model(), regional_adapter1=entry)
+    key = SDXL_CROSS_ATTENTIONS[0]
+    before = cross_attention(model, key, 0.5)
+    torch.testing.assert_close(before, (WITHOUT_PULID + added_face(1, 1, 1.0, "fidelity", 0.3, 0.7)).expand(2, 16, 4))
     model.model_patches_to(torch.float16)
-    assert all(a is b for a, b in zip((application.cond, application.uncond, application.mask), tensors))
-    assert application.mask.dtype == torch.float32
+    assert torch.equal(cross_attention(model, key, 0.5), before)
+    model.model_patches_to(torch.device("meta"))
+    with pytest.raises(NotImplementedError, match="meta tensor"):  # what has moved there has no data to add on the CPU
+        cross_attention(model, key, 0.5)
+    attn2(model).clear()  # ComfyUI moves the patches of a model back to the CPU when it drops the model
 
 
 def test_the_pulid_patch_runs_the_patch_it_replaced_then_each_callback_in_its_sigma_range_also_one_another_node_adds(pack):

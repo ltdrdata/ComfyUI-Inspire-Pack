@@ -24,7 +24,8 @@ def inspire(pack, seed, batch=1, mode="comfy", strength=0.0, variation_seed=0, m
 
 @pytest.mark.parametrize("batch", [1, 3])
 def test_comfy_batch_mode_on_the_cpu_is_the_noise_of_comfyui(pack, batch):
-    assert torch.equal(inspire(pack, 5, batch), core(5, batch))
+    for seed in (5, 6):
+        assert torch.equal(inspire(pack, seed, batch), core(seed, batch))
 
 
 def test_comfy_batch_mode_follows_the_batch_index_as_comfyui_does(pack):
@@ -35,11 +36,6 @@ def test_incremental_batch_mode_gives_each_picture_the_noise_of_the_next_seed(pa
     noise = inspire(pack, 5, 3, "incremental")
     for index in range(3):
         assert torch.equal(noise[index:index + 1], core(5 + index))
-
-
-def test_the_same_seed_gives_the_same_noise_and_another_seed_another(pack):
-    assert torch.equal(inspire(pack, 5, 2, "incremental"), inspire(pack, 5, 2, "incremental"))
-    assert not torch.equal(inspire(pack, 5), inspire(pack, 6))
 
 
 def test_gpu_noise_follows_the_seed_where_the_torch_device_is_not_cuda(pack):

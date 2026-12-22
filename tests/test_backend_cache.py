@@ -251,7 +251,7 @@ class Taker:
         return ()
 
 
-A, B = [{"text": "A"}], [{"text": "B"}]
+A, B, C = [{"text": "A"}], [{"text": "B"}], [{"text": "C"}]
 ALL = {"before", "bridge", "after"}
 
 
@@ -309,9 +309,9 @@ def test_a_flip_either_way_takes_the_input_and_either_position_holds(bridge):
     assert bridge.queue(False, "A") == (A, ALL)
     assert bridge.queue(False, "B") == (A, {"bridge", "after"})
     assert bridge.queue(True, "B") == (B, ALL)
-    data, ran = bridge.queue(False, "B")
-    assert data == B and data[0] is Source.made[1][0] and ran == {"bridge", "after"}
-    assert bridge.queue(False, "C") == (B, {"bridge", "after"})
+    assert bridge.queue(True, "C") == (B, {"bridge", "after"})
+    assert bridge.queue(False, "C") == (C, ALL)
+    assert bridge.queue(False, "D") == (C, {"bridge", "after"})
 
 
 def test_after_a_flip_the_same_prompt_queued_again_runs_nothing(bridge):

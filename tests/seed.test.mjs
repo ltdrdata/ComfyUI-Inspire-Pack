@@ -253,10 +253,19 @@ test('with a Global Seed in the prompt the next prompt waits for the seeds of th
     assert.equal(done, true);
 });
 
-test('without a Global Seed the prompt does not wait', async () => {
+test('without a Global Seed the page gets the answer of the server without a wait', async () => {
     const { api } = await page(graph());
-    const result = await api.queuePrompt(0, { output: { 3: { class_type: 'KSampler //Inspire' } }, workflow: {} });
-    assert.deepEqual(result, { prompt_id: 'unit' });
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+        let answer;
+        api.queuePrompt(0, { output: { 3: { class_type: 'KSampler //Inspire' } }, workflow: {} }).then(result => { answer = result; });
+        for (let turn = 0; turn < 10; turn++)
+            await Promise.resolve();
+        assert.deepEqual(answer, { prompt_id: 'unit' });
+    }
+    finally {
+        mock.timers.reset();
+    }
 });
 
 test('when the seeds do not come the next prompt goes after one second', async () => {

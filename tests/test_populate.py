@@ -37,11 +37,8 @@ def feedback(pack):
     return [(data["node_id"], data["widget_name"], data["data"]) for data in events(pack, "inspire-node-feedback")]
 
 
-def test_the_seed_decides_the_wildcard_options_that_are_picked(wildcards):
-    assert wildcards.process(text=TEXT, seed=3) != wildcards.process(text=TEXT, seed=5)
-
-
 def test_wildcard_encode_populates_its_text_with_its_seed(pack, wildcards):
+    assert wildcards.process(text=TEXT, seed=3) != wildcards.process(text=TEXT, seed=5)  # else a seed that is ignored would pass
     for seed in (3, 5):
         pack.prompt_server.sent.clear()
         data = submit(pack, {"9": encode("populate", seed)}, page_workflow())

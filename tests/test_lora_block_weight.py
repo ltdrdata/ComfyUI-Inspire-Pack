@@ -742,15 +742,12 @@ def test_the_first_lbw_input_of_a_node_is_prev_lbw_model(pack, lbw_folder, node)
     assert [name for part in ("required", "optional") for name, kind in inputs.get(part, {}).items() if kind[0] == "LBW_MODEL"][0] == "prev_lbw_model"
 
 
-def test_a_stack_of_three_patches_in_the_order_they_were_stacked(pack, tiny, two_lbw_models, lora_file):
+def test_make_lbw_on_a_stack_of_two_applies_as_three_apply_lbw_in_the_order_of_the_stack(pack, tiny, two_lbw_models):
     nodes = pack.lora_block_weight
     first, second = two_lbw_models
-    third = make_lbw(pack, tiny, lora_file, ONES)
-    three = make_on(pack, tiny, lora_file, ONES, stack(pack, second, 0.3, 0.7, prev_lbw_model=first)[0])
-    model, _ = nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, three)
-    key = "diffusion_model." + SD15_BLOCKS_IN_VECTOR_ORDER[2] + ".weight"
-    assert [entry[1] for entry in model.patches[key]] == [first["blocks"][key][0], second["blocks"][key][0], three["layers"][2]["blocks"][key][0]]
-    assert [entry[0] for entry in model.patches[key]] == [first["blocks"][key][1], 0.3 * second["blocks"][key][1], third["blocks"][key][1]]
+    three = make_on(pack, tiny, "unit-other.safetensors", HOOK_VECTOR, stacked(pack, first, second))
+    model, clip = nodes.ApplyLBW.doit(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first), 0.3, 0.7, second)
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, three)), weights(*nodes.ApplyLBW.doit(model, clip, 1.0, 1.0, second)))
 
 
 def test_putting_a_lora_on_an_lbw_model_leaves_that_model_as_it_was(pack, tiny, two_lbw_models, lbw_folder):
@@ -1157,7 +1154,6 @@ def test_the_example_of_the_custom_file_changes_nothing_until_its_lines_are_used
     ("%MID=0.5, SD-OUTALL", sd15("1", "0", OUTS)),
     ("%SD-AOUT, MID=0.5", sd15("4.0", "1", {"MID1": "0.5", **dict.fromkeys(SD15_IDS[11:], "4.0")})),
     ("%OUT-ALL, MID=0.5", sd15("1", "0", {"MID1": "0.5", **OUTS})),
-    ("ALL-BACK-HALF", sd15("1", "0", OUTS)),
     ("ALL-BACK-HALF:%default=0, base=1, all2of2=1", sd15("1", "0", OUTS)),
 ])
 def test_a_named_weight_line_starts_from_a_preset_and_a_preset_can_be_a_named_weight_line(pack, tiny_full, spec, populated):

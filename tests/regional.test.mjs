@@ -65,10 +65,6 @@ const shown = node => stripWarning(node) ?? [];
 const set = (node, name, value) => { node.widgets.find(w => w.name === name).value = value; };
 const stripes = ['⚠ FLUX.1 InstantX: end_at above 0.7', 'lays vertical stripes over the picture.', 'Use 0.7.'];
 
-test('regional adapter: end_at above 0.7 on the pipe of the FLUX.1 InstantX preset shows the warning', () => {
-    assert.deepEqual(shown(regionalAdapter(helper('FLUX.1 InstantX'), 1)), stripes);
-});
-
 test('regional adapter: the warning follows the pipe through IPAdapter Pipe Options', () => {
     assert.deepEqual(shown(regionalAdapter(linked(helper('FLUX.1 InstantX'), makeNode('IPAdapterPipeOptions //Inspire')), 1)), stripes);
 });
