@@ -43,10 +43,13 @@ class ComfyUI:
         self.app = page.evaluate_handle("async () => (await import('/scripts/app.js')).app")
 
     def new_workflow(self):
+        before = self.app.evaluate("app => app.extensionManager.workflow.activeWorkflow.path")
         self.page.get_by_role("button", name="Create a new blank workflow", exact=True).click()
-        self.page.wait_for_function("""(app) => {
-            return app.graph._nodes.length === 0 && app.canvas.graph === app.graph;
-        }""", arg=self.app)
+        # The page empties the graph first and opens the new workflow later. A double click in between is lost.
+        self.page.wait_for_function("""({app, before}) => {
+            return app.extensionManager.workflow.activeWorkflow.path !== before &&
+                app.graph._nodes.length === 0 && app.canvas.graph === app.graph;
+        }""", arg={"app": self.app, "before": before})
 
     def add_node(self, title, node_type, x, y):
         self.page.mouse.dblclick(x, y, delay=100)
@@ -68,16 +71,17 @@ class ComfyUI:
         return str(node_id)
 
     def point(self, node_type, *, widget=None, slot=0, is_input=False):
-        return self.page.evaluate("""({app, type, widget, slot, isInput}) => {
+        return self.page.wait_for_function("""({app, type, widget, slot, isInput}) => {
             const node = app.graph._nodes.find(n => n.type === type);
             const control = widget ? node.widgets.find(w => w.name === widget) : null;
+            if (control && control.last_y === undefined) return null;  // The page has not drawn the widget yet: it has no place.
             const point = widget
                 ? [node.pos[0] + node.size[0] / 2,
-                   node.pos[1] + (control.last_y ?? control.y) + 10]
+                   node.pos[1] + control.last_y + 10]
                 : node.getConnectionPos(isInput, slot);
             if (!point.every(Number.isFinite)) throw new Error(`Invalid canvas point: ${type}.${widget ?? slot}`);
             return app.canvasPosToClientPos(point);
-        }""", {"app": self.app, "type": node_type, "widget": widget, "slot": slot, "isInput": is_input})
+        }""", arg={"app": self.app, "type": node_type, "widget": widget, "slot": slot, "isInput": is_input}).json_value()
 
     def choose(self, node_type, widget, value):
         self.page.mouse.click(*self.point(node_type, widget=widget))
@@ -121,13 +125,29 @@ class ComfyUI:
             throw new Error('Canvas did not settle after Fit View');
         }""", self.app)
 
+    def hold_the_events_of_a_run_until_its_submission_is_handled(self):
+        # Frontend 1.61.13, 1.61.17 and 1.62.3 show no picture, or the one before, for a run that ends before the page has
+        # handled the answer to its submission.
+        return self.page.evaluate_handle("""async () => {
+            const {api} = await import('/scripts/api.js');
+            const {dispatchCustomEvent} = api;
+            const submission = {handled: false};
+            const handled = new Promise(resolve => api.addEventListener('promptQueued', resolve, {once: true}));
+            api.dispatchCustomEvent = (type, detail) => /^(execut|progress)/.test(type)
+                ? handled.then(() => dispatchCustomEvent.call(api, type, detail)) : dispatchCustomEvent.call(api, type, detail);
+            handled.then(() => { api.dispatchCustomEvent = dispatchCustomEvent; submission.handled = true; });
+            return submission;
+        }""")
+
     def run(self):
+        submission = self.hold_the_events_of_a_run_until_its_submission_is_handled()
         with self.page.expect_response(
             lambda r: urlsplit(r.url).path in ("/prompt", "/api/prompt") and r.request.method == "POST"
         ) as submitted:
             self.page.get_by_test_id("queue-button").click()
         response = submitted.value
         assert response.ok, f"UI submission failed: {response.status} {response.text()}"
+        self.page.wait_for_function("submission => submission.handled", arg=submission)
         prompt_id = response.json()["prompt_id"]
         deadline = time.monotonic() + self.timeout
         while time.monotonic() < deadline:
@@ -188,6 +208,9 @@ def browser_session(args):
         browser = playwright.chromium.launch(headless=not args.headed, channel=args.browser_channel, args=[
             f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {urlsplit(args.base_url).hostname}"])
         context = browser.new_context(viewport={"width": 1600, "height": 1000}, locale="en-US")
+        # The warning about packages of another version than ComfyUI asks for covers the settings and the right of the canvas.
+        context.request.post(f"{args.base_url.rstrip('/')}/settings/Comfy.VersionCompatibility.DisableWarnings", data="true",
+                             headers={"Content-Type": "application/json"}, fail_on_status_code=True)
         context.tracing.start(screenshots=True, snapshots=True, sources=True)
         page = context.new_page()
         page.set_default_timeout(30000)

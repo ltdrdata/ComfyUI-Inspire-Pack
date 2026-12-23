@@ -4,7 +4,7 @@ from threading import Thread
 from zipfile import ZipFile
 
 import pytest
-from playwright.sync_api import BrowserContext, Error, Page
+from playwright.sync_api import APIRequestContext, BrowserContext, Error, Page
 
 from e2e_ui import browser_session
 
@@ -26,6 +26,7 @@ def browser_args(tmp_path, monkeypatch):
         return page
 
     monkeypatch.setattr(BrowserContext, "new_page", routed_page)
+    monkeypatch.setattr(APIRequestContext, "post", lambda *args, **kwargs: None)
     return Namespace(base_url="http://inspire.test", browser_channel="chrome", headed=False,
                      timeout=5, artifacts=tmp_path)
 
@@ -79,6 +80,12 @@ class ThePageTheDriverWaitsFor(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def log_message(self, format, *args):
         pass

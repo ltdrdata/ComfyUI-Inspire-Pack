@@ -295,7 +295,6 @@ def test_recorder_publishes_only_after_successful_session(browser_args, tmp_path
         browser.page.keyboard.press("Escape")
         definitions = node_definitions(browser)
         browser.new_workflow()
-        full_zoom(browser)
         expected["id"] = browser.add_node(definitions["SelectNthMask //Inspire"]["display_name"], "SelectNthMask //Inspire", 450, 180)
         browser.set_number("SelectNthMask //Inspire", "idx", expected["widgets"][0]["value"])
         assert_catalog(browser, [expected])

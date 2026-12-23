@@ -31,7 +31,6 @@ def test_a_seed_widget_shows_the_seed_of_global_seed_whatever_its_own_control_af
     entry = browser.run()
 
     assert entry["prompt"][2][logger]["inputs"]["seed"] == 101
-    browser.page.wait_for_function("app => !app.processingQueue", arg=browser.app)
     assert widget(browser, LOGGER, "seed") == 101
 
 
@@ -97,5 +96,4 @@ def test_seed_logger_keeps_the_seed_of_every_prompt_of_a_batch(ui):
     while len(ran()) < 3:
         assert time.monotonic() < deadline, "the three prompts did not finish"
         time.sleep(0.2)
-    browser.page.wait_for_function("app => !app.processingQueue", arg=browser.app)
     assert widget(browser, LOGGER, "seeds") == "203\n202\n201"
