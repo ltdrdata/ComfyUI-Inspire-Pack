@@ -183,7 +183,10 @@ def browser_session(args):
     artifacts.mkdir(parents=True, exist_ok=True)
     print(f"Artifacts: {artifacts.resolve()}")
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(headless=not args.headed, channel=args.browser_channel)
+        # Chrome reaches the test server only. The page asks other hosts for the sizes of models that are not installed,
+        # and the trace would then download those files whole.
+        browser = playwright.chromium.launch(headless=not args.headed, channel=args.browser_channel, args=[
+            f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {urlsplit(args.base_url).hostname}"])
         context = browser.new_context(viewport={"width": 1600, "height": 1000}, locale="en-US")
         context.tracing.start(screenshots=True, snapshots=True, sources=True)
         page = context.new_page()

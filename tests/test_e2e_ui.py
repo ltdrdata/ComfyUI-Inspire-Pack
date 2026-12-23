@@ -1,4 +1,6 @@
 from argparse import Namespace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 from zipfile import ZipFile
 
 import pytest
@@ -66,3 +68,33 @@ def test_javascript_error_during_artifact_saving_fails_run(browser_args, monkeyp
     assert (browser_args.artifacts / "final.png").is_file()
     with ZipFile(browser_args.artifacts / "trace.zip") as trace:
         assert any(name.endswith(".trace") for name in trace.namelist())
+
+
+class ThePageTheDriverWaitsFor(BaseHTTPRequestHandler):
+    def do_GET(self):
+        script = self.path.endswith("/scripts/app.js")
+        body = b"export const app = {};" if script else b'<button data-testid="queue-button">Run</button>'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/javascript" if script else "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def test_the_browser_reaches_the_test_server_and_no_other_host(tmp_path):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), ThePageTheDriverWaitsFor)
+    Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    args = Namespace(base_url=f"http://127.0.0.1:{port}", browser_channel="chrome", headed=False, timeout=5, artifacts=tmp_path)
+    answers = "url => fetch(url, {mode: 'no-cors'}).then(() => true, () => false)"
+    try:
+        with browser_session(args) as ui:
+            assert ui.page.evaluate(answers, f"http://127.0.0.1:{port}/")
+            # the same server under another host name: without the rule Chrome reaches it
+            assert not ui.page.evaluate(answers, f"http://localhost:{port}/")
+    finally:
+        server.shutdown()
+        server.server_close()

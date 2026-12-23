@@ -76,7 +76,7 @@ every node with `workflows/all-inspire-nodes.widgets.json`, in positional and in
 fixed reference: do not regenerate them from a running server. The server needs the Impact Pack, IPAdapter Plus and
 `workflows/all-inspire-nodes.input.png` as the first picture of its input directory:
 [`docs/E2E_TEST_STRATEGY.md`](../docs/E2E_TEST_STRATEGY.md) has the setup and the way to add a node. `test_e2e_ui.py` checks the driver in `e2e_ui.py`
-against intercepted requests. `test_e2e_cache_bridge.py` runs Cache Bridge (Inspire) between Empty Image and Preview Image
+against intercepted requests and a server of its own. `test_e2e_cache_bridge.py` runs Cache Bridge (Inspire) between Empty Image and Preview Image
 on the CPU. `test_e2e_load_image.py` uploads a picture with transparent pixels to Load Image (Inspire) and compares the
 colors of the IMAGE with the file. `test_e2e_global_seed.py` runs Global Seed (Inspire) with Seed Logger (Inspire) and reads
 the seed of the run and the seed widget, also with the seed linked from a Primitive, runs the workflow of a run for each node
