@@ -373,6 +373,8 @@ class CheckpointLoaderSimpleShared(nodes.CheckpointLoaderSimple):
             if key_opt.strip() == '':
                 raise Exception("[CheckpointLoaderSimpleShared] key_opt cannot be omit if mode is 'Read Only'")
             key = key_opt.strip()
+            if key not in cache:
+                raise Exception(f"[CheckpointLoaderSimpleShared] Nothing is cached under '{key}', and mode 'Read Only' loads no checkpoint. Run the workflow that caches it, or set mode to 'Auto'.")
         elif key_opt.strip() == '':
             key = ckpt_name
         else:
@@ -436,6 +438,8 @@ class LoadDiffusionModelShared(nodes.UNETLoader):
             if key_opt.strip() == '':
                 raise Exception("[LoadDiffusionModelShared] key_opt cannot be omit if mode is 'Read Only'")
             key = key_opt.strip()
+            if key not in cache:
+                raise Exception(f"[LoadDiffusionModelShared] Nothing is cached under '{key}', and mode 'Read Only' loads no diffusion model. Run the workflow that caches it, or set mode to 'Auto'.")
         elif key_opt.strip() == '':
             key = f"{model_name}_{weight_dtype}"
         else:
@@ -518,6 +522,8 @@ class LoadTextEncoderShared:
             if key_opt.strip() == '':
                 raise Exception("[LoadTextEncoderShared] key_opt cannot be omit if mode is 'Read Only'")
             key = key_opt.strip()
+            if key not in cache:
+                raise Exception(f"[LoadTextEncoderShared] Nothing is cached under '{key}', and mode 'Read Only' loads no text encoder. Run the workflow that caches it, or set mode to 'Auto'.")
         elif key_opt.strip() == '':
             key = model_name1
             if model_name2 is not None:
