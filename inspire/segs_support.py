@@ -273,18 +273,6 @@ class MiDaS_DepthMap_Preprocessor_wrapper:
         return obj.execute(image, self.a, self.bg_threshold, resolution=resolution)[0]
 
 
-class Zoe_DepthMap_Preprocessor_wrapper:
-    def apply(self, image, mask=None):
-        if 'Zoe-DepthMapPreprocessor' not in nodes.NODE_CLASS_MAPPINGS:
-            utils.try_install_custom_node('https://github.com/Fannovel16/comfyui_controlnet_aux',
-                                          "To use 'Zoe_DepthMap_Preprocessor_Provider' node, 'ComfyUI's ControlNet Auxiliary Preprocessors.' extension is required.")
-            raise Exception("[ERROR] To use Zoe_DepthMap_Preprocessor_Provider, you need to install 'ComfyUI's ControlNet Auxiliary Preprocessors.'")
-
-        obj = nodes.NODE_CLASS_MAPPINGS['Zoe-DepthMapPreprocessor']()
-        resolution = normalize_size_base_64(image.shape[2], image.shape[1])
-        return obj.execute(image, resolution=resolution)[0]
-
-
 class HED_Preprocessor_wrapper:
     def __init__(self, safe, nodename):
         self.safe = safe
@@ -401,20 +389,6 @@ class MiDaS_DepthMap_Preprocessor_Provider_for_SEGS:
 
     def doit(self, a, bg_threshold):
         obj = MiDaS_DepthMap_Preprocessor_wrapper(a, bg_threshold)
-        return (obj, )
-
-
-class Zoe_DepthMap_Preprocessor_Provider_for_SEGS:
-    @classmethod
-    def INPUT_TYPES(s):
-        return { "required": {} }
-    RETURN_TYPES = ("SEGS_PREPROCESSOR",)
-    FUNCTION = "doit"
-
-    CATEGORY = "InspirePack/SEGS/ControlNet"
-
-    def doit(self):
-        obj = Zoe_DepthMap_Preprocessor_wrapper()
         return (obj, )
 
 
@@ -730,7 +704,6 @@ NODE_CLASS_MAPPINGS = {
     "DWPreprocessor_Provider_for_SEGS //Inspire": DWPreprocessor_Provider_for_SEGS,
     "MiDaS_DepthMap_Preprocessor_Provider_for_SEGS //Inspire": MiDaS_DepthMap_Preprocessor_Provider_for_SEGS,
     "LeRes_DepthMap_Preprocessor_Provider_for_SEGS //Inspire": LeReS_DepthMap_Preprocessor_Provider_for_SEGS,
-    # "Zoe_DepthMap_Preprocessor_Provider_for_SEGS //Inspire": Zoe_DepthMap_Preprocessor_Provider_for_SEGS,
     "Canny_Preprocessor_Provider_for_SEGS //Inspire": Canny_Preprocessor_Provider_for_SEGS,
     "MediaPipe_FaceMesh_Preprocessor_Provider_for_SEGS //Inspire": MediaPipe_FaceMesh_Preprocessor_Provider_for_SEGS,
     "HEDPreprocessor_Provider_for_SEGS //Inspire": HEDPreprocessor_Provider_for_SEGS,
@@ -751,7 +724,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "DWPreprocessor_Provider_for_SEGS //Inspire": "DWPreprocessor Provider (SEGS)",
     "MiDaS_DepthMap_Preprocessor_Provider_for_SEGS //Inspire": "MiDaS Depth Map Preprocessor Provider (SEGS)",
     "LeRes_DepthMap_Preprocessor_Provider_for_SEGS //Inspire": "LeReS Depth Map Preprocessor Provider (SEGS)",
-    # "Zoe_DepthMap_Preprocessor_Provider_for_SEGS //Inspire": "Zoe Depth Map Preprocessor Provider (SEGS)",
     "Canny_Preprocessor_Provider_for_SEGS //Inspire": "Canny Preprocessor Provider (SEGS)",
     "MediaPipe_FaceMesh_Preprocessor_Provider_for_SEGS //Inspire": "MediaPipe FaceMesh Preprocessor Provider (SEGS)",
     "HEDPreprocessor_Provider_for_SEGS //Inspire": "HED Preprocessor Provider (SEGS)",
