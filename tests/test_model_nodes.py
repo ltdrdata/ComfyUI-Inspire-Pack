@@ -1,6 +1,7 @@
 import os
 import re
 from types import SimpleNamespace
+from typing import NamedTuple
 
 import pytest
 import safetensors.torch
@@ -109,32 +110,82 @@ def test_the_cache_keeps_each_insightface_model_apart(pack, models, loaded, cach
     assert [call for call in loaded if call[0] == "insightface"] == [("insightface", "CPU", "buffalo_l"), ("insightface", "CPU", "antelopev2")]
 
 
-def test_every_preset_of_ipadapter_plus_gives_what_its_files_and_loaders_give(pack, loaded, tmp_path, monkeypatch):
-    folder_paths, presets = pack.folder_paths, pack.model_nodes.model_preset
-    monkeypatch.setattr(folder_paths, "filename_list_cache", {})
-    for folder in ("ipadapter", "clip_vision", "loras"):
+class IPAdapterPlusPreset(NamedTuple):
+    ipadapter: str
+    clip_vision: str
+    lora: str | None = None
+    takes_insightface: bool = False
+
+
+VIT_H, VIT_G, VIT_L = CLIP_VISION, "CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors", "clip-vit-large-patch14-336.bin"
+# The files are those that the README of IPAdapter Plus (a0f451a) lists for its models, and they go together as there and in get_clipvision_file and
+# get_ipadapter_file of its utils.py.
+IPADAPTER_PLUS = {
+    "SD1.5": IPAdapterPlusPreset("ip-adapter_sd15.safetensors", VIT_H),
+    "SD1.5 Light v11": IPAdapterPlusPreset("ip-adapter_sd15_light_v11.bin", VIT_H),
+    "SD1.5 Light": IPAdapterPlusPreset("ip-adapter_sd15_light.safetensors", VIT_H),
+    "SD1.5 Plus": IPAdapterPlusPreset("ip-adapter-plus_sd15.safetensors", VIT_H),
+    "SD1.5 Plus Face": IPAdapterPlusPreset("ip-adapter-plus-face_sd15.safetensors", VIT_H),
+    "SD1.5 Full Face": IPAdapterPlusPreset("ip-adapter-full-face_sd15.safetensors", VIT_H),
+    "SD1.5 ViT-G": IPAdapterPlusPreset("ip-adapter_sd15_vit-G.safetensors", VIT_G),
+    "SDXL": IPAdapterPlusPreset("ip-adapter_sdxl.safetensors", VIT_G),
+    "SDXL ViT-H": IPAdapterPlusPreset("ip-adapter_sdxl_vit-h.safetensors", VIT_H),
+    "SDXL Plus ViT-H": IPAdapterPlusPreset("ip-adapter-plus_sdxl_vit-h.safetensors", VIT_H),
+    "SDXL Plus Face ViT-H": IPAdapterPlusPreset("ip-adapter-plus-face_sdxl_vit-h.safetensors", VIT_H),
+    "Kolors Plus": IPAdapterPlusPreset("Kolors-IP-Adapter-Plus.bin", VIT_L),
+    "SD1.5 FaceID": IPAdapterPlusPreset("ip-adapter-faceid_sd15.bin", VIT_H, lora="ip-adapter-faceid_sd15_lora.safetensors", takes_insightface=True),
+    "SD1.5 FaceID Plus v2": IPAdapterPlusPreset("ip-adapter-faceid-plusv2_sd15.bin", VIT_H, lora="ip-adapter-faceid-plusv2_sd15_lora.safetensors", takes_insightface=True),
+    "SD1.5 FaceID Plus": IPAdapterPlusPreset("ip-adapter-faceid-plus_sd15.bin", VIT_H, lora="ip-adapter-faceid-plus_sd15_lora.safetensors", takes_insightface=True),
+    "SD1.5 FaceID Portrait v11": IPAdapterPlusPreset("ip-adapter-faceid-portrait-v11_sd15.bin", VIT_H, takes_insightface=True),
+    "SD1.5 FaceID Portrait": IPAdapterPlusPreset("ip-adapter-faceid-portrait_sd15.bin", VIT_H, takes_insightface=True),
+    "SDXL FaceID": IPAdapterPlusPreset("ip-adapter-faceid_sdxl.bin", VIT_H, lora="ip-adapter-faceid_sdxl_lora.safetensors", takes_insightface=True),
+    "SDXL FaceID Plus v2": IPAdapterPlusPreset("ip-adapter-faceid-plusv2_sdxl.bin", VIT_H, lora="ip-adapter-faceid-plusv2_sdxl_lora.safetensors", takes_insightface=True),
+    "SDXL FaceID Portrait": IPAdapterPlusPreset("ip-adapter-faceid-portrait_sdxl.bin", VIT_H, takes_insightface=True),
+    "SDXL FaceID Portrait unnorm": IPAdapterPlusPreset("ip-adapter-faceid-portrait_sdxl_unnorm.bin", VIT_H, takes_insightface=True),
+    "Kolors FaceID Plus": IPAdapterPlusPreset("Kolors-IP-Adapter-FaceID-Plus.bin", VIT_L, takes_insightface=True),
+    "SD1.5 Plus Composition": IPAdapterPlusPreset("ip_plus_composition_sd15.safetensors", VIT_H),
+    "SDXL Plus Composition": IPAdapterPlusPreset("ip_plus_composition_sdxl.safetensors", VIT_H),
+}
+
+
+@pytest.fixture
+def ipadapter_plus_files(pack, tmp_path, monkeypatch):
+    monkeypatch.setattr(pack.folder_paths, "filename_list_cache", {})
+    presets = IPADAPTER_PLUS.values()
+    for folder, files in (("ipadapter", {preset.ipadapter for preset in presets}), ("clip_vision", {preset.clip_vision for preset in presets}),
+                          ("loras", {preset.lora for preset in presets if preset.lora})):
         (tmp_path / folder).mkdir()
-        monkeypatch.setitem(folder_paths.folder_names_and_paths, folder, ([str(tmp_path / folder)], folder_paths.supported_pt_extensions))
-    for ipadapter, clip_vision, lora, _ in presets.values():
-        for folder, name in (("ipadapter", ipadapter), ("clip_vision", clip_vision), ("loras", lora)):
-            if name is not None:
-                (tmp_path / folder / f"{name}.safetensors").write_bytes(b"")
-    for preset, (ipadapter, clip_vision, lora, is_insightface) in presets.items():
-        loaded.clear()
-        clip = sdxl_clip() if "SDXL" in preset else SimpleNamespace(tokenizer=None)
-        outputs = pack.model_nodes.IPAdapterModelHelper().doit("MODEL", preset, 0.6, 0.4, "ROCM", clip=clip, cache_mode="none", unique_id="7")
-        lora_file = lora and f"{lora}.safetensors"
-        expected = [("IPADAPTER", f"{ipadapter}.safetensors"), ("CLIP_VISION", f"{clip_vision}.safetensors"),
-                    ("INSIGHTFACE", "ROCM", "buffalo_l") if is_insightface else None, ("MODEL", lora_file) if lora else "MODEL", (clip, lora_file) if lora else clip, "", ""]
-        assert list(outputs[1:]) == expected, preset
-        assert outputs[0][:4] == (expected[0], expected[3], expected[1], expected[2]), preset
-        assert loaded == [("ipadapter", expected[0][1]), ("clip_vision", expected[1][1])] + ([("lora", "MODEL", clip, lora_file, 0.6, 0.4)] if lora else []) + \
-            ([("insightface", "ROCM", "buffalo_l")] if is_insightface else []), preset
+        monkeypatch.setitem(pack.folder_paths.folder_names_and_paths, folder, ([str(tmp_path / folder)], pack.folder_paths.supported_pt_extensions))
+        for file in files:
+            (tmp_path / folder / file).write_bytes(b"")
+
+
+@pytest.mark.parametrize("preset", list(IPADAPTER_PLUS))
+def test_a_preset_of_ipadapter_plus_loads_and_gives_the_models_its_readme_names(pack, loaded, ipadapter_plus_files, preset):
+    ipadapter, clip_vision, lora, takes_insightface = IPADAPTER_PLUS[preset]
+    clip = sdxl_clip() if "SDXL" in preset else SimpleNamespace(tokenizer=None)
+    pipe, *outputs = pack.model_nodes.IPAdapterModelHelper().doit("MODEL", preset, 0.6, 0.4, "ROCM", clip=clip, cache_mode="none", unique_id="7")
+    loads = [("ipadapter", ipadapter), ("clip_vision", clip_vision)]
+    adapter, vision, face, model = ("IPADAPTER", ipadapter), ("CLIP_VISION", clip_vision), None, "MODEL"
+    if lora:
+        loads.append(("lora", "MODEL", clip, lora, 0.6, 0.4))
+        model, clip = ("MODEL", lora), (clip, lora)
+    if takes_insightface:
+        loads.append(("insightface", "ROCM", "buffalo_l"))
+        face = ("INSIGHTFACE", "ROCM", "buffalo_l")
+    assert loaded == loads
+    assert outputs == [adapter, vision, face, model, clip, "", ""]
+    assert pipe[:4] == (adapter, model, vision, face)
 
 
 NATIVE = {"FLUX.1 InstantX": ("IPAdapter FLUX", "ipadapter-flux", "ip-adapter.bin", "sigclip_vision_patch14_384.safetensors"),
           "FLUX.1 XLabs": ("IPAdapter FLUX", "ipadapter-flux", "ip_adapter.safetensors", "clip_vision_l.safetensors"),
           "SD3.5 Large InstantX": ("IPAdapter SD3.5", "ipadapter", "InstantX-SD3.5-Large/ip-adapter.bin", "sigclip_vision_patch14_384.safetensors")}
+
+
+def test_the_preset_helper_offers_the_presets_of_ipadapter_plus_and_those_inspire_implements_itself(pack):
+    presets, _ = pack.model_nodes.IPAdapterModelHelper.INPUT_TYPES()["required"]["preset"]
+    assert sorted(presets) == sorted([*IPADAPTER_PLUS, *NATIVE])
 
 
 @pytest.fixture
@@ -425,12 +476,76 @@ def test_the_pulid_helper_names_the_python_packages_of_pulid_when_they_are_missi
     assert pulid_loaders == []
 
 
-def test_eva_clip_is_read_from_models_clip_vision_or_the_hugging_face_cache_and_never_downloaded(pack, tmp_path, monkeypatch):
-    lookups = []
-    monkeypatch.setattr(pack.regional_adapters.huggingface_hub, "try_to_load_from_cache", lambda repo, name: lookups.append((repo, name)))
-    with pytest.raises(Exception, match=re.escape("put EVA02_CLIP_L_336_psz14_s6B.pt of https://huggingface.co/QuanSun/EVA-CLIP (856 MB) in models/clip_vision")):
+EVA_CLIP = "EVA02_CLIP_L_336_psz14_s6B.pt"
+# the keys and shapes of that file, those of EVAVisionTransformer in eva_vit_model.py of EVA-CLIP
+EVA_CLIP_WEIGHTS = {
+    "visual.cls_token": (1, 1, 1024), "visual.pos_embed": (1, 577, 1024),
+    "visual.patch_embed.proj.weight": (1024, 3, 14, 14), "visual.patch_embed.proj.bias": (1024,),
+    "visual.norm.weight": (1024,), "visual.norm.bias": (1024,),
+    "visual.head.weight": (768, 1024), "visual.head.bias": (768,),
+}
+EVA_CLIP_BLOCK = {
+    "norm1.weight": (1024,), "norm1.bias": (1024,),
+    "attn.q_bias": (1024,), "attn.v_bias": (1024,),
+    "attn.q_proj.weight": (1024, 1024), "attn.k_proj.weight": (1024, 1024), "attn.v_proj.weight": (1024, 1024),
+    "attn.inner_attn_ln.weight": (1024,), "attn.inner_attn_ln.bias": (1024,),
+    "attn.proj.weight": (1024, 1024), "attn.proj.bias": (1024,),
+    "norm2.weight": (1024,), "norm2.bias": (1024,),
+    "mlp.w1.weight": (2730, 1024), "mlp.w1.bias": (2730,), "mlp.w2.weight": (2730, 1024), "mlp.w2.bias": (2730,),
+    "mlp.ffn_ln.weight": (2730,), "mlp.ffn_ln.bias": (2730,),
+    "mlp.w3.weight": (1024, 2730), "mlp.w3.bias": (1024,),
+}
+EVA_CLIP_KEYS_THE_TOWER_DOES_NOT_TAKE = {
+    "visual.rope.freqs_cos": (576, 64), "visual.rope.freqs_sin": (576, 64),
+    "visual.blocks.0.attn.rope.freqs_cos": (576, 64), "visual.blocks.0.attn.rope.freqs_sin": (576, 64),
+    "text.positional_embedding": (77, 768), "logit_scale": (),
+}
+
+
+@pytest.fixture
+def eva_clip_places(pack, tmp_path, monkeypatch):
+    places = {"models/clip_vision": tmp_path / "clip_vision", "the Hugging Face cache": tmp_path / "QuanSun" / "EVA-CLIP"}
+    for folder in places.values():
+        folder.mkdir(parents=True)
+
+    def try_to_load_from_cache(repo_id, filename):
+        file = tmp_path / repo_id / filename
+        return str(file) if file.exists() else None
+
+    monkeypatch.setitem(pack.folder_paths.folder_names_and_paths, "clip_vision", ([str(places["models/clip_vision"])], pack.folder_paths.supported_pt_extensions))
+    monkeypatch.setattr(pack.regional_adapters.huggingface_hub, "try_to_load_from_cache", try_to_load_from_cache)
+    return places
+
+
+def test_without_its_file_eva_clip_says_what_to_put_where_and_downloads_nothing(pack, eva_clip_places):
+    with pytest.raises(Exception, match=re.escape(f"put {EVA_CLIP} of https://huggingface.co/QuanSun/EVA-CLIP (856 MB) in models/clip_vision")):
         pack.regional_adapters.eva_clip_model()
-    assert lookups == [("QuanSun/EVA-CLIP", "EVA02_CLIP_L_336_psz14_s6B.pt")]
+
+
+def weight_stored_as_one_row(shape):
+    return torch.randn(shape[-1:], dtype=torch.float16).expand(shape)
+
+
+def eva_clip_weights():
+    blocks = {f"visual.blocks.{i}.{name}": shape for i in range(24) for name, shape in EVA_CLIP_BLOCK.items()}
+    return {key: weight_stored_as_one_row(shape) for key, shape in (EVA_CLIP_WEIGHTS | blocks | EVA_CLIP_KEYS_THE_TOWER_DOES_NOT_TAKE).items()}
+
+
+def named_as_in_the_tower(weights):
+    return {key.removeprefix("visual.").replace("q_bias", "q_proj.bias").replace("v_bias", "v_proj.bias"): weight
+            for key, weight in weights.items() if key not in EVA_CLIP_KEYS_THE_TOWER_DOES_NOT_TAKE}
+
+
+@pytest.mark.parametrize("files,read", [(["models/clip_vision"], "models/clip_vision"), (["the Hugging Face cache"], "the Hugging Face cache"),
+                                        (["models/clip_vision", "the Hugging Face cache"], "models/clip_vision")], ids=["clip_vision", "cache", "both"])
+def test_eva_clip_loads_the_vision_tower_of_the_file_in_models_clip_vision_or_without_one_in_the_hugging_face_cache(pack, eva_clip_places, files, read):
+    in_files = {place: eva_clip_weights() for place in files}
+    for place in files:
+        torch.save(in_files[place], eva_clip_places[place] / EVA_CLIP)
+    weights = named_as_in_the_tower(in_files[read])
+    loaded = pack.regional_adapters.eva_clip_model().state_dict()
+    assert loaded.keys() == weights.keys()
+    assert [name for name in weights if loaded[name].dtype != weights[name].dtype or not torch.equal(loaded[name], weights[name])] == []
 
 
 @pytest.mark.parametrize("folder", ["pulid", "instantid"])

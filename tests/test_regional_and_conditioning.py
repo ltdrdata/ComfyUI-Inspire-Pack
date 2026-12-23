@@ -28,12 +28,12 @@ def test_color_to_mask_refuses_what_is_not_a_color(pack):
 
 
 @pytest.mark.parametrize("method,expected", [
-    ("override", columns((0, 4, 1.0), (4, 8, 0.5), (8, 16, 0.2))),
+    ("override", columns((0, 4, 1.0), (4, 8, 0.5), (8, 12, 0.1), (12, 16, 0.2))),
     ("max", columns((0, 4, 1.0), (4, 8, 0.5), (8, 16, 0.2))),
-    ("sum", columns((0, 4, 1.0), (4, 8, 0.7), (8, 16, 0.2))),
+    ("sum", columns((0, 4, 1.0), (4, 8, 0.7), (8, 12, 0.3), (12, 16, 0.2))),
 ])
 def test_color_mask_to_depth_mask_flattens_the_layers_over_the_base_value(pack, method, expected):
-    spec = "#FF0000:1.0\n#00FF00:0.5"
+    spec = "#FF0000:1.0\n#00FF00:0.5\n#FFFFFF:0.1"
     (mask,) = pack.regional_nodes.ColorMaskToDepthMask().doit(color_image(), spec, 0.2, 0, method)
     torch.testing.assert_close(mask, expected)
 
@@ -65,8 +65,8 @@ def test_color_mask_to_depth_mask_override_lets_an_upper_layer_win(pack):
 
 
 def test_color_mask_to_depth_mask_dilates_each_layer(pack):
-    (mask,) = pack.regional_nodes.ColorMaskToDepthMask().doit(color_image(), "#00FF00:1.0", 0.0, 1, "max")
-    torch.testing.assert_close(mask, columns((3, 9, 1.0)))
+    (mask,) = pack.regional_nodes.ColorMaskToDepthMask().doit(color_image(), "#FF0000:1.0\n#00FF00:0.5", 0.0, 1, "override")
+    torch.testing.assert_close(mask, columns((0, 3, 1.0), (3, 9, 0.5)))
 
 
 def noise():
@@ -434,12 +434,13 @@ def test_pulid_writes_into_no_patch_of_the_model_it_is_handed_from_a_second_appl
         assert [kwargs["weight"] for kwargs in attn2(model)[first_key].kwargs] == [kwargs["weight"] for kwargs in attn2(model)[other_key].kwargs] == weights
 
 
-def test_the_patches_of_a_pulid_entry_add_the_same_face_after_the_model_takes_another_dtype_and_move_with_the_model(pack, pulid_embeds):
-    entry = regional(pack, pulid(pack), image=faces(1)[0], mask=columns((0, 8, 0.3), (8, 16, 0.7)))
+@pytest.mark.parametrize("mask,left,right", [(columns((0, 8, 0.3), (8, 16, 0.7)), 0.3, 0.7), (None, 1.0, 1.0)], ids=["a mask", "no mask"])
+def test_the_patches_of_a_pulid_entry_add_the_same_face_after_the_model_takes_another_dtype_and_move_with_the_model(pack, pulid_embeds, mask, left, right):
+    entry = regional(pack, pulid(pack), image=faces(1)[0], mask=mask)
     model, _, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(sdxl_model(), regional_adapter1=entry)
     key = SDXL_CROSS_ATTENTIONS[0]
     before = cross_attention(model, key, 0.5)
-    torch.testing.assert_close(before, (WITHOUT_PULID + added_face(1, 1, 1.0, "fidelity", 0.3, 0.7)).expand(2, 16, 4))
+    torch.testing.assert_close(before, (WITHOUT_PULID + added_face(1, 1, 1.0, "fidelity", left, right)).expand(2, 16, 4))
     model.model_patches_to(torch.float16)
     assert torch.equal(cross_attention(model, key, 0.5), before)
     model.model_patches_to(torch.device("meta"))
@@ -708,6 +709,185 @@ def test_regional_adapter_of_ipadapter_sd35_uses_the_first_picture_and_says_so_i
     assert [record.getMessage() for record in caplog.records] == ["[Inspire Pack] Regional Adapter (IPAdapter SD3.5): only the first of the 2 pictures of `image` is used."]
 
 
+def with_random_weights(module):
+    for weight in module.state_dict().values():
+        weight.normal_(0.0, 0.1)
+    return module
+
+
+def on_the_cpu(module):
+    import comfy.model_patcher
+    return comfy.model_patcher.ModelPatcher(module, torch.device("cpu"), torch.device("cpu"))
+
+
+def small_model(kind, **config):
+    import comfy.supported_models
+    config = getattr(comfy.supported_models, kind)({"in_channels": 16, **config})
+    config.set_inference_dtype(torch.float32, None)
+    model = config.get_model({})
+    torch.manual_seed(1)
+    with_random_weights(model.diffusion_model)
+    return on_the_cpu(model)
+
+
+FLUX1_HEADS, FLUX1_AXES = 24, [16, 56, 56]
+FLUX1_WIDTH = FLUX1_HEADS * sum(FLUX1_AXES)
+ONE_BLOCK = {"double": {"depth": 1, "depth_single_blocks": 0}, "single": {"depth": 0, "depth_single_blocks": 1}}
+
+
+def small_flux1(axes_dim, block):
+    return small_model("Flux", image_model="flux", guidance_embed=False, out_channels=16, patch_size=2, vec_in_dim=8, context_in_dim=8,
+                       hidden_size=FLUX1_HEADS * sum(axes_dim), num_heads=FLUX1_HEADS, axes_dim=axes_dim, **ONE_BLOCK[block], mlp_ratio=1 / 24, theta=10000, qkv_bias=True, txt_ids_dims=[])
+
+
+def small_pulid_flux(pack, monkeypatch, block):
+    base = small_flux1(FLUX1_AXES, block)
+    models, face = torch.nn.Module(), torch.randn(1, 4, 2048)
+    models.pulid_ca = torch.nn.ModuleList([pack.regional_adapters.PerceiverAttention(FLUX1_WIDTH, 128, 16, 2048, False)])
+    monkeypatch.setattr(pack.regional_adapters, "id_embedding", lambda models, image: face)
+    return base, pack.regional_adapters.PulidFluxModels(on_the_cpu(with_random_weights(models)), "EVA_CLIP", face_analysis(), "pulid_flux.safetensors")
+
+
+def small_ipadapter_pipe(pack, models):
+    return pack.regional_nodes.NativeIPAdapterPipe(models, unit_model("pipe model"), models.clip_vision)
+
+
+def small_flux1_instantx(pack, tmp_path, block):
+    base = small_flux1([2, 2, 2], block)
+    seen, head = torch.randn(1, 5, 16), with_random_weights(pack.regional_adapters.SiglipPoolingHead(16)).state_dict()
+    safetensors.torch.save_file({f"vision_model.head.{name}": weight for name, weight in head.items()}, str(tmp_path / "siglip.safetensors"))
+    sd = {"image_proj": {"proj.0.weight": torch.randn(32, 16), "proj.0.bias": torch.randn(32), "proj.2.weight": torch.randn(16, 32), "proj.2.bias": torch.randn(16),
+                         "norm.weight": torch.randn(8), "norm.bias": torch.randn(8)},
+          "ip_adapter": {"0.to_k_ip.weight": torch.randn(144, 8), "0.to_v_ip.weight": torch.randn(144, 8)}}
+    adapter = pack.regional_adapters.InstantXIPAdapter(sd, str(tmp_path / "siglip.safetensors"), num_tokens=2, context_dim=8, hidden_size=144, embed_dim=16)
+    clip_vision = SimpleNamespace(encode_image=lambda image, crop: {"last_hidden_state": seen})
+    return base, small_ipadapter_pipe(pack, pack.regional_adapters.IPAdapterFluxModels(adapter, clip_vision, "ip-adapter.bin"))
+
+
+def small_flux1_xlabs(pack):
+    base = small_flux1(FLUX1_AXES, "double")
+    seen, black = torch.randn(1, 16), torch.randn(1, 16)
+    sd = {"ip_adapter_proj_model.proj.weight": torch.randn(16, 16), "ip_adapter_proj_model.proj.bias": torch.randn(16),
+          "ip_adapter_proj_model.norm.weight": torch.randn(8), "ip_adapter_proj_model.norm.bias": torch.randn(8)}
+    for name in ("k", "v"):
+        sd[f"double_blocks.0.processor.ip_adapter_double_stream_{name}_proj.weight"] = torch.randn(FLUX1_WIDTH, 8)
+        sd[f"double_blocks.0.processor.ip_adapter_double_stream_{name}_proj.bias"] = torch.randn(FLUX1_WIDTH)
+    adapter = pack.regional_adapters.XLabsIPAdapter(sd, None, context_dim=8, hidden_size=FLUX1_WIDTH, embed_dim=16)
+    clip_vision = SimpleNamespace(encode_image=lambda image, crop: {"image_embeds": seen * image.mean()}, model=lambda pixel_values: (None, None, black), image_size=8,
+                                  load_device=torch.device("cpu"), patcher=on_the_cpu(torch.nn.Linear(1, 1)))
+    return base, small_ipadapter_pipe(pack, pack.regional_adapters.IPAdapterFluxModels(adapter, clip_vision, "ip_adapter.safetensors"))
+
+
+def small_sd35_instantx(pack):
+    base = small_model("SD3", pos_embed_scaling_factor=None, depth=1, input_size=None, num_patches=64, pos_embed_max_size=8, adm_in_channels=8,
+                       context_embedder_config={"target": "torch.nn.Linear", "params": {"in_features": 8, "out_features": 64}})
+    models, seen = torch.nn.Module(), torch.randn(1, 5, 8)
+    models.image_proj = pack.regional_adapters.TimeResampler(dim=16, depth=1, dim_head=8, heads=2, num_queries=4, embedding_dim=8, output_dim=8, timestep_in_dim=32)
+    models.ip_adapter = torch.nn.ModuleList([pack.regional_adapters.IPAttnProcessor(hidden_size=64, ip_dim=8, head_dim=64, t_emb_dim=16)])
+    clip_vision = SimpleNamespace(encode_image=lambda image, crop: {"penultimate_hidden_states": seen * image.mean()})
+    return base, small_ipadapter_pipe(pack, pack.regional_adapters.IPAdapterSD3Models(on_the_cpu(with_random_weights(models)), clip_vision, "ip-adapter.bin"))
+
+
+SMALL_ADAPTERS = {
+    "PuLID FLUX, a double block": lambda pack, tmp_path, monkeypatch: small_pulid_flux(pack, monkeypatch, "double"),
+    "PuLID FLUX, a single block": lambda pack, tmp_path, monkeypatch: small_pulid_flux(pack, monkeypatch, "single"),
+    "FLUX.1 InstantX, a double block": lambda pack, tmp_path, monkeypatch: small_flux1_instantx(pack, tmp_path, "double"),
+    "FLUX.1 InstantX, a single block": lambda pack, tmp_path, monkeypatch: small_flux1_instantx(pack, tmp_path, "single"),
+    "FLUX.1 XLabs, a double block": lambda pack, tmp_path, monkeypatch: small_flux1_xlabs(pack),
+    "SD3.5 InstantX, a joint block": lambda pack, tmp_path, monkeypatch: small_sd35_instantx(pack),
+}
+
+
+SAMPLING_STEPS = 4
+
+
+def sampled(model, step):
+    import comfy.sample
+    noise = torch.randn(1, 16, 16, 16, generator=torch.Generator().manual_seed(2))
+    positive, negative = ([[torch.full((1, 3, 8), value), {"pooled_output": torch.full((1, 8), value)}]] for value in (1.0, -1.0))
+    return comfy.sample.sample(model, noise, SAMPLING_STEPS, 2.0, "euler", "simple", positive, negative, torch.zeros_like(noise), start_step=step, last_step=step + 1,
+                               force_full_denoise=True, disable_pbar=True, seed=2)
+
+
+@pytest.mark.parametrize("kind", list(SMALL_ADAPTERS))
+def test_an_adapter_of_a_dit_changes_the_picture_in_its_mask_and_its_range_only_and_in_proportion_to_a_small_weight(pack, tmp_path, monkeypatch, kind):
+    base, pipe = SMALL_ADAPTERS[kind](pack, tmp_path, monkeypatch)
+    left_half = columns((0, 64, 1.0), width=128, height=128)
+
+    def change(weight, step):
+        entry = regional(pack, pipe, weight, 0.2, 0.6, image=torch.ones(1, 8, 8, 3), mask=left_half)
+        model, _, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(base, regional_adapter1=entry)
+        return sampled(model, step) - sampled(base, step)
+
+    for step in (0, 3):
+        assert not change(0.02, step).any()
+    for step in (1, 2):
+        once, twice = change(0.02, step), change(0.04, step)
+        assert (once[..., :8].abs().amax(dim=(0, 1, 2)) > 1e-4).all()
+        assert not once[..., 8:].any()
+        assert (twice.norm() / once.norm()).item() == pytest.approx(2, rel=0.05)
+
+
+@pytest.mark.parametrize("left,right", [(kind, kind) for kind in SMALL_ADAPTERS] + [("PuLID FLUX, a double block", "FLUX.1 XLabs, a double block"),
+                                                                                    ("FLUX.1 XLabs, a double block", "PuLID FLUX, a double block")])
+def test_two_entries_on_one_block_of_a_dit_each_change_the_picture_in_their_own_mask_as_they_do_alone(pack, tmp_path, monkeypatch, left, right):
+    right_pipe = None if right == left else SMALL_ADAPTERS[right](pack, tmp_path, monkeypatch)[1]
+    base, left_pipe = SMALL_ADAPTERS[left](pack, tmp_path, monkeypatch)
+    on_the_left = regional(pack, left_pipe, image=torch.full((1, 8, 8, 3), 0.5), mask=columns((0, 64, 1.0), width=128, height=128))
+    on_the_right = regional(pack, right_pipe or left_pipe, 0.5, image=torch.full((1, 8, 8, 3), 1.0), mask=columns((64, 128, 1.0), width=128, height=128))
+
+    def picture(**entries):
+        return sampled(pack.regional_nodes.ApplyRegionalAdapters.doit(base, **entries)[0], 1)
+
+    both = picture(regional_adapter1=on_the_left, regional_adapter2=on_the_right)
+    torch.testing.assert_close(both[..., :8], picture(regional_adapter1=on_the_left)[..., :8])
+    torch.testing.assert_close(both[..., 8:], picture(regional_adapter1=on_the_right)[..., 8:])
+
+
+@pytest.mark.parametrize("kind", ["FLUX.1 XLabs, a double block", "SD3.5 InstantX, a joint block"])
+def test_the_reference_of_an_ipadapter_reaches_the_prompt_and_not_the_negative_prompt(pack, tmp_path, monkeypatch, kind):
+    base, pipe = SMALL_ADAPTERS[kind](pack, tmp_path, monkeypatch)
+    denoised = []
+    for shade in (0.5, 1.0):
+        entry = regional(pack, pipe, 1.0, image=torch.full((1, 8, 8, 3), shade))
+        model, _, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(base, regional_adapter1=entry)
+        model.set_model_sampler_post_cfg_function(lambda args: denoised.append((args["cond_denoised"], args["uncond_denoised"])) or args["denoised"])
+        sampled(model, 1)
+    (positive, negative), (other_positive, other_negative) = denoised
+    assert not torch.equal(positive, other_positive)
+    assert torch.equal(negative, other_negative)
+
+
+def test_ipadapter_sd35_adds_the_attention_of_the_image_on_itself_and_the_reference_as_the_pack_of_instantx_does(pack):
+    """The expected attention is IPAttnProcessor of ComfyUI-InstantX-IPAdapter-SD3, models/jointblock.py, written out for a block of one head. That
+    pack tells its resampler the step from 1000 to 0, and gives it zeros for the negative prompt."""
+    base, pipe = small_sd35_instantx(pack)
+    model, _, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(base, regional_adapter1=regional(pack, pipe, 0.5, image=torch.ones(1, 8, 8, 3)))
+    attention = base.model.diffusion_model.joint_blocks[0].x_block.attn
+    adapter = pipe.kind_pipe.patcher.model
+    projected, attended, resampled = [], [], []
+    attention.qkv.register_forward_hook(lambda module, inputs, output: projected.append(output))
+    attention.proj.register_forward_pre_hook(lambda module, inputs: attended.append(inputs[0]))
+    adapter.image_proj.register_forward_hook(lambda module, inputs, output: resampled.append((inputs, output)))
+    for patched in (base, model):
+        sampled(patched, 0)
+    ((features, timestep), (tokens, t_emb)), = resampled
+    assert timestep.tolist() == [1000.0, 1000.0]
+    assert sorted(row.any().item() for row in features) == [False, True]
+
+    def rms_norm(x, scale):
+        return x / x.pow(2).mean(dim=-1, keepdim=True).sqrt() * scale
+
+    ip = adapter.ip_adapter[0]
+    shift, scale = ip.norm_ip.linear(torch.nn.functional.silu(t_emb))[:, None].chunk(2, dim=2)
+    tokens = torch.nn.functional.layer_norm(tokens, tokens.shape[-1:]) * (1 + scale) + shift
+    q, k, v = projected[0].chunk(3, dim=-1)
+    keys = torch.cat((rms_norm(k, ip.norm_k.weight), rms_norm(tokens @ ip.to_k_ip.weight.T, ip.norm_ip_k.weight)), dim=1)
+    values = torch.cat((v, tokens @ ip.to_v_ip.weight.T), dim=1)
+    expected = (rms_norm(q, ip.norm_q.weight) @ keys.transpose(1, 2) / 64 ** 0.5).softmax(dim=-1) @ values
+    torch.testing.assert_close(attended[1] - attended[0], 0.5 * expected, rtol=1e-3, atol=1e-5)
+
+
 def test_regional_adapter_of_ipadapter_sd35_says_that_its_file_is_not_for_the_base_model_of_another_entry(pack):
     entry = regional(pack, sd35(pack, patcher=SimpleNamespace(model=SimpleNamespace(ip_adapter=[]))), 0.5, image=torch.ones(1, 8, 8, 3))
     flux = SimpleNamespace(get_model_object=lambda name: torch.nn.Identity(), model=SimpleNamespace(model_config=type("Flux", (), {})()))
@@ -812,18 +992,29 @@ def test_the_pipe_of_ipadapter_pipe_options_still_gives_the_five_values_of_its_p
     assert pack.regional_nodes.ApplyRegionalIPAdapters.doit(ipadapter_pipe=with_options, regional_ipadapter1=entry) == (("pipe model", "advanced"),)
 
 
-def test_to_ipadapterpipe_gives_a_pipe_for_a_faceid_adapter_whose_clip_vision_is_not_linked(pack, run, ipadapter_nodes):
-    [[pipe]] = run(pack.regional_nodes.ToIPAdapterPipe, ipadapter=["IPADAPTER"], model=[unit_model("faceid")], insightface=["INSIGHTFACE"])
+def test_to_ipadapterpipe_runs_and_gives_a_pipe_for_a_faceid_adapter_whose_clip_vision_is_not_linked(pack, comfyui, ipadapter_nodes, monkeypatch):
+    import nodes
+    prompt = {"pipe": {"class_type": "ToIPAdapterPipe //Inspire", "inputs": {"ipadapter": ["IPADAPTER", 0], "model": ["MODEL", 0], "insightface": ["INSIGHTFACE", 0]}},
+              "cache": {"class_type": "CacheBackendData //Inspire", "inputs": {"key": "unit pipe", "tag": "unit", "data": ["pipe", 0]}}}
+    for output, value in (("IPADAPTER", "IPADAPTER"), ("MODEL", unit_model("faceid")), ("INSIGHTFACE", "INSIGHTFACE")):
+        monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, f"Unit {output}", stand_in_node(f"Unit {output}", lambda value=value: value, None, output))
+        prompt[output] = {"class_type": f"Unit {output}", "inputs": {}}
+    assert comfyui.validate(prompt)
+    comfyui.execute(prompt, ["cache"])
+    _, (_, pipe) = pack.backend_support.cache["unit pipe"]
     assert pack.regional_nodes.FromIPAdapterPipe().doit(pipe) == ("IPADAPTER", unit_model("faceid"), None, "INSIGHTFACE")
     (entry,) = pack.regional_nodes.RegionalIPAdapterMask.doit(columns((0, 8, 1.0)), torch.ones(1, 8, 8, 3), 0.7, 0.5, "linear", 0.0, 1.0, False)
     pack.regional_nodes.ApplyRegionalIPAdapters.doit(ipadapter_pipe=pipe, regional_ipadapter1=entry)
     assert ipadapter_nodes[0][2]["clip_vision"] is None
 
 
+SHADE_THAT_ROUNDS_TO_THE_SAME_8_BITS = 0.999
+
+
 @pytest.mark.parametrize("color,value", [("#FF0000", 0xFF0000), ("white", 0xFFFFFF), ("65280", 0x00FF00)])
 def test_the_mask_of_the_color_mask_nodes_is_the_mask_of_core_convert_image_color_to_mask(pack, ipadapter_nodes, color, value):
     from comfy_extras.nodes_mask import ImageColorToMask
-    picture, image = color_image(), torch.ones(1, 8, 8, 3)
+    picture, image = SHADE_THAT_ROUNDS_TO_THE_SAME_8_BITS * color_image(), torch.ones(1, 8, 8, 3)
     (by_color, mask) = pack.regional_nodes.RegionalIPAdapterColorMask.doit(picture, color, image, 0.7, 0.5, "linear", 0.0, 1.0, False, False, 1.0, "concat")
     (core,) = ImageColorToMask.execute(picture, value).result
     assert torch.equal(mask, core) and mask.dtype == core.dtype
@@ -978,9 +1169,10 @@ def test_conditioning_upscale_scales_the_area_and_rounds_it_up_to_eight(pack):
 
 def test_conditioning_stretch_moves_the_area_from_one_resolution_to_another(pack):
     given = conditioning()
-    (out,) = pack.conditioning_nodes.ConditioningStretch.upscale(given, 512, 512, 1024, 768)
-    assert out[0][1]["area"] == (16, 32, 0, 16)
-    assert given[0][1]["area"] == (8, 16, 0, 8)
+    given[0][1]["area"] = (8, 16, 24, 8)
+    (out,) = pack.conditioning_nodes.ConditioningStretch.upscale(given, 512, 512, 1024, 2048)
+    assert out[0][1]["area"] == (32, 32, 96, 16)
+    assert given[0][1]["area"] == (8, 16, 24, 8)
     assert out[1][1] == {"pooled_output": "pooled"}
 
 

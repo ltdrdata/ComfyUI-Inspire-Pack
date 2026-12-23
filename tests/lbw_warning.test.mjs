@@ -25,7 +25,7 @@ const WARNING = {
     },
 };
 
-const CANVAS = { left: 40, top: 30, right: 840, bottom: 630 }, LAYER = { left: 0, top: 0, right: 900, bottom: 700 }, SCALE = 2, OFFSET = [10, 20], ABOVE_THE_TITLE = 14;
+const CANVAS = { left: 40, top: 30, right: 840, bottom: 630 }, LAYER_AWAY_FROM_THE_PAGE_CORNER = { left: 5, top: 7, right: 900, bottom: 700 }, SCALE = 2, OFFSET = [10, 20], ABOVE_THE_TITLE = 14;
 const titleCorner = pos => [CANVAS.left + (pos[0] + OFFSET[0]) * SCALE, CANVAS.top + (pos[1] - LiteGraph.NODE_TITLE_HEIGHT + OFFSET[1]) * SCALE];
 
 async function page() {
@@ -43,7 +43,7 @@ async function page() {
     await openPage({ '/scripts/app.js': { app, ComfyApp: {} }, '/scripts/api.js': { api } }, 'lbw-warning.js');
     app.extensions[0].setup();
     const layer = canvas.parentElement.children.at(-1);
-    layer.rect = LAYER;
+    layer.rect = LAYER_AWAY_FROM_THE_PAGE_CORNER;
     const bubbles = () => layer.children.filter(child => child.className === 'inspire-lbw-bubble');
     return { app, api, inner, bubbles };
 }
@@ -58,7 +58,7 @@ test('a warning puts a bubble with a short text and a Details button over the no
     assert.ok(find(bubble, 'BUTTON', 'Details'));
     assert.ok(!bubble.textContent.includes('used 17 of 20 entries'));
     const [x, y] = titleCorner([100, 50]);
-    assert.deepEqual([bubble.hidden, bubble.style.left, bubble.style.bottom], [false, `${x - LAYER.left}px`, `${LAYER.bottom - y + ABOVE_THE_TITLE}px`]);
+    assert.deepEqual([bubble.hidden, bubble.style.left, bubble.style.bottom], [false, `${x - LAYER_AWAY_FROM_THE_PAGE_CORNER.left}px`, `${LAYER_AWAY_FROM_THE_PAGE_CORNER.bottom - y + ABOVE_THE_TITLE}px`]);
 });
 
 test('Details shows the file, the notes and the blocks of the LoRA', async () => {
@@ -110,7 +110,7 @@ test('the bubble of a node in a subgraph shows while its graph is shown', async 
     assert.equal(bubble.hidden, true);
     app.canvas.graph = inner;
     nextFrame();
-    assert.deepEqual([bubble.hidden, bubble.style.left], [false, `${titleCorner([10, 40])[0] - LAYER.left}px`]);
+    assert.deepEqual([bubble.hidden, bubble.style.left], [false, `${titleCorner([10, 40])[0] - LAYER_AWAY_FROM_THE_PAGE_CORNER.left}px`]);
     find(bubble, 'BUTTON', 'Details').click();
     const dialog = find(document.body, 'DIALOG');
     assert.ok(![...dialog.descendants()].some(part => part.textContent.startsWith('LoRA:')));

@@ -10,6 +10,7 @@ from PIL import Image, PngImagePlugin
 
 RED, GREEN, BLUE = (255, 0, 0), (0, 255, 0), (0, 0, 255)
 WHITE, YELLOW = (255, 255, 255), (255, 255, 0)
+EXIF_ORIENTATION, QUARTER_TURN_CLOCKWISE = 0x0112, 6
 
 
 def data_url(image):
@@ -164,12 +165,12 @@ def test_the_directory_loaders_give_a_palette_picture_no_mask_and_turn_a_still_b
     palette.putpixel((1, 0), 1)
     palette.save(tmp_path / "unit-1.png", transparency=0)
     exif = Image.Exif()
-    exif[0x0112] = 6
+    exif[EXIF_ORIENTATION] = QUARTER_TURN_CLOCKWISE
     still = Image.new("RGBA", (4, 2), RED + (255,))
     still.putpixel((0, 0), WHITE + (255,))
     still.putpixel((3, 1), RED + (0,))
     still.save(tmp_path / "unit-2.png", exif=exif)
-    # a mask comes only from an alpha channel; orientation 6 shows the still a quarter turned clockwise, its mask with it
+    # a mask comes only from an alpha channel, and turns with its still
     expected_pictures = [[[BLUE, RED]] + [[BLUE, BLUE]] * 3, [[RED, WHITE]] + [[RED, RED]] * 3]
     expected_mask = [[0.0, 0.0]] * 3 + [[1.0, 0.0]]
     images, masks, _ = pack.image_util.LoadImagesFromDirList().load_images(str(tmp_path), sort_method="Alphabetical (ASC)")
@@ -245,19 +246,40 @@ def test_the_directory_loaders_leave_out_the_default_image_of_an_animated_png_th
     assert [colors(image) for image in images] == [[GREEN, BLUE]]
 
 
-@pytest.mark.parametrize("extension", ["webp", "png"])
-def test_the_directory_loaders_turn_every_frame_by_the_exif_orientation_of_its_file(pack, tmp_path, extension):
+def turned_frames(path):
     exif = Image.Exif()
-    exif[0x0112] = 6
+    exif[EXIF_ORIENTATION] = QUARTER_TURN_CLOCKWISE
     pictures = [Image.new("RGB", (8, 4), color) for color in (RED, GREEN, BLUE)]
     for picture in pictures:
         picture.putpixel((0, 0), WHITE)
-    pictures[0].save(tmp_path / f"unit-1.{extension}", save_all=True, append_images=pictures[1:], lossless=True, exif=exif)
+    pictures[0].save(path, save_all=True, append_images=pictures[1:], lossless=True, exif=exif)
+
+
+def test_the_directory_loaders_turn_every_frame_of_an_animated_webp_by_the_exif_orientation_of_its_file(pack, tmp_path):
+    turned_frames(tmp_path / "unit-1.webp")
     image, _, count, _ = pack.image_util.LoadImagesFromDirBatch().load_images(str(tmp_path))
     images, _, _ = pack.image_util.LoadImagesFromDirList().load_images(str(tmp_path))
     assert count == 3 and image.shape == images[0].shape == (3, 8, 4, 3)
     assert colors(image) == colors(images[0]) == [RED, GREEN, BLUE]
     assert [frame[0, 3].tolist() for frame in image] == [[1.0, 1.0, 1.0]] * 3
+
+
+def test_the_directory_loaders_give_an_animated_png_with_an_exif_orientation_as_load_image_of_this_comfyui_does_or_stop_at_it_too(pack, tmp_path, monkeypatch):
+    # Load Image of ComfyUI 0.46.0 stops with an error at this file, that of 0.48.0 turns its frames
+    import nodes
+    turned_frames(tmp_path / "unit-1.png")
+    monkeypatch.setattr(pack.folder_paths, "input_directory", str(tmp_path))
+
+    def frames_and_masks(load, name):
+        try:
+            outputs = load(name)[:2]
+        except Exception:
+            return "an error"
+        return [(output[0] if isinstance(output, list) else output).tolist() for output in outputs]
+
+    expected = frames_and_masks(nodes.LoadImage().load_image, "unit-1.png")
+    assert frames_and_masks(pack.image_util.LoadImagesFromDirBatch().load_images, str(tmp_path)) == expected
+    assert frames_and_masks(pack.image_util.LoadImagesFromDirList().load_images, str(tmp_path)) == expected
 
 
 def test_the_directory_loaders_name_the_file_whose_frames_cannot_be_read(pack, tmp_path):
@@ -421,7 +443,7 @@ def test_color_map_to_masks_warns_only_about_a_batch_of_more_than_one(pack, capl
 
 def test_color_map_to_masks_makes_the_masks_of_the_first_picture_only(pack):
     node = pack.image_util.ColorMapToMasks()
-    (masks,) = node.doit(torch.cat((color_map(), color_map().flip(1))), max_count=5, min_pixels=5)
+    (masks,) = node.doit(torch.cat((color_map(), 1 - color_map())), max_count=5, min_pixels=5)
     assert masks.shape == (3, 10, 10)
     assert torch.equal(masks, node.doit(color_map(), max_count=5, min_pixels=5)[0])
 

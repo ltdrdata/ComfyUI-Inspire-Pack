@@ -90,6 +90,7 @@ def test_global_seed_for_each_node_counts_on_in_the_order_of_the_prompt(pack, mo
     (0, "decrement", [MAX_SEED] * 3),
     (MAX_SEED - 1, "increment for each node", [MAX_SEED, 0, 1]),
     (0, "decrement for each node", [MAX_SEED, MAX_SEED - 1, MAX_SEED - 2]),
+    (1, "decrement for each node", [0, MAX_SEED, MAX_SEED - 1]),
 ])
 def test_global_seed_wraps_around_at_the_ends_of_its_range(pack, value, action, used):
     data = submit(pack, *seeded(value, True, action))

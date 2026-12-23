@@ -14,7 +14,7 @@ COLORS = [(255, 0, 0), (0, 255, 0), (0, 0, 255)]
     (0.0, 1.0, 0.25, 3, False, [0.0, 0.25, 0.5]),
     (0.5, 0.5, 0.1, 100, True, [0.5]),
     (0.0, 1.0, 0.0, 100, True, [0.0]),
-    (0.0, 1.0, 0.3, 8, True, [0.0, 0.3, 0.6, 0.9, 1.0]),
+    (0.0, 1.0, 0.3, 5, True, [0.0, 0.3, 0.6, 0.9, 1.0]),
     (1.0, 0.0, 0.3, 8, True, [1.0, 0.7, 0.4, 0.1, 0.0]),
     (1.0, 0.0, 0.3, 100, False, [1.0, 0.7, 0.4, 0.1]),
     (1.0, 0.0, 0.25, 3, True, [1.0, 0.75, 0.0]),
@@ -36,6 +36,11 @@ def test_random_generator_for_list_draws_from_the_seed(pack):
 
     assert values(1234) == values(1234)
     assert values(4321) != values(1234)
+
+
+def test_random_generator_for_list_gives_each_item_of_a_list_a_value_of_its_own(pack, run):
+    _, values = run(pack.prompt_support.RandomGeneratorForList, signal=["a", "b", "c"], seed=[1234], unique_id=["1"])
+    assert len(values) == len(set(values)) == 3
 
 
 class NoItems:

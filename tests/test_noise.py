@@ -1,3 +1,4 @@
+import math
 from types import SimpleNamespace
 
 import pytest
@@ -52,6 +53,17 @@ def test_variation_strength_moves_the_noise_from_the_seed_to_the_variation_seed(
     part = inspire(pack, 5, 2, strength=0.3, variation_seed=9, method=method)
     assert not torch.allclose(part, core(5, 2)) and not torch.allclose(part, full)
     assert part.std().item() == pytest.approx(1.0, abs=0.15)
+
+
+def test_a_linear_variation_is_the_sum_of_the_shares_of_both_noises_brought_back_to_the_spread_of_one(pack):
+    spread = math.sqrt(0.7 ** 2 + 0.3 ** 2)
+    assert_close(inspire(pack, 5, strength=0.3, variation_seed=9, method="linear"), (0.7 * core(5) + 0.3 * core(9)) / spread)
+
+
+def test_a_slerp_variation_lies_at_its_strength_on_the_arc_from_one_noise_to_the_other(pack):
+    start, end = core(5), core(9)
+    arc = torch.nn.functional.cosine_similarity(start.flatten(), end.flatten(), dim=0).acos()
+    assert_close(inspire(pack, 5, strength=0.3, variation_seed=9, method="slerp"), ((0.7 * arc).sin() * start + (0.3 * arc).sin() * end) / arc.sin())
 
 
 def test_variation_str_inc_raises_the_strength_picture_by_picture(pack):
@@ -178,19 +190,48 @@ def test_ksampler_advanced_progress_keeps_a_start_latent_of_the_channels_of_the_
     assert progress["samples"].shape == (2, 16, 8, 12)
 
 
-def test_hypertile_tiles_a_later_run_the_way_it_tiled_the_first(pack):
+TILE_SIZE = 256
+
+
+@pytest.fixture
+def hypertile_run(pack):
     import comfy.model_patcher
     import comfy.patcher_extension
-
     cpu = torch.device("cpu")
-    model = comfy.model_patcher.ModelPatcher(torch.nn.Module(), cpu, cpu)
-    (patched,) = pack.a1111_compat.HyperTileInspire().patch(model, 256, 4, 0, False, 3)
-    attn1_patch = patched.model_options['transformer_options']['patches']['attn1_patch'][0]
+    (model,) = pack.a1111_compat.HyperTileInspire().patch(comfy.model_patcher.ModelPatcher(torch.nn.Module(), cpu, cpu), TILE_SIZE, 4, 0, False, 3)
+    patches = model.model_options["transformer_options"]["patches"]
+    (split,), (join,) = patches["attn1_patch"], patches["attn1_output_patch"]
 
-    def tiles_of_a_run():
-        for wrapper in patched.get_wrappers(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, None):
+    def run(height, width):
+        tokens = torch.cartesian_prod(torch.arange(2), torch.arange(height), torch.arange(width)).unflatten(0, (2, -1))
+
+        def attention():
+            tiles, _, _ = split(tokens, tokens, tokens, {"original_shape": [2, 4, height, width]})
+            return tiles, torch.equal(join(tiles, {}), tokens)
+
+        for wrapper in model.get_wrappers(comfy.patcher_extension.WrappersMP.OUTER_SAMPLE, None):
             wrapper(lambda: None)
-        q = torch.zeros(1, 64 * 64, 8)
-        return [attn1_patch(q, q, q, {'original_shape': [1, 4, 64, 64]})[0].shape[0] for _ in range(8)]
+        return zip(*(attention() for _ in range(8)))
+    return run
 
-    assert tiles_of_a_run() == tiles_of_a_run()
+
+def test_hypertile_cuts_a_square_latent_into_rectangles_of_tile_size_or_more_and_puts_them_back_in_their_places(hypertile_run):
+    tile_size_in_the_latent = TILE_SIZE // 8
+    splits, in_place = hypertile_run(96, 96)
+    assert max(len(tiles) for tiles in splits) > 2
+    for tile in (tile for tiles in splits for tile in tiles):
+        (latent, top, left), (_, bottom, right) = tile.amin(dim=0).tolist(), tile.amax(dim=0).tolist()
+        assert bottom - top + 1 >= tile_size_in_the_latent and right - left + 1 >= tile_size_in_the_latent
+        assert torch.equal(tile, torch.cartesian_prod(torch.tensor([latent]), torch.arange(top, bottom + 1), torch.arange(left, right + 1)))
+    assert all(in_place)
+
+
+def test_hypertile_on_a_latent_that_is_not_square_has_only_to_put_the_tokens_back_in_their_places(hypertile_run):
+    splits, in_place = hypertile_run(64, 96)
+    assert max(len(tiles) for tiles in splits) > 2
+    assert all(in_place)
+
+
+def test_hypertile_tiles_a_later_run_the_way_it_tiled_the_first(hypertile_run):
+    (first, _), (later, _) = hypertile_run(96, 96), hypertile_run(96, 96)
+    assert all(torch.equal(*tiles) for tiles in zip(later, first))

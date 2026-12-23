@@ -765,6 +765,20 @@ def test_putting_a_lora_on_an_lbw_model_leaves_that_model_as_it_was(pack, tiny, 
         assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 0.8, 0.5, first)), alone)
 
 
+@pytest.mark.parametrize("node", ["Make LBW", "Load LBW", "Stack LBW, prev_lbw_model", "Stack LBW, lbw_model"])
+def test_a_node_that_puts_a_stack_and_a_lora_together_leaves_the_stack_as_it_was(pack, tiny, two_lbw_models, lbw_folder, node):
+    nodes = pack.lora_block_weight
+    first, second = two_lbw_models
+    nodes.SaveLBW().doit(first, "unit")
+    (file,) = lbw_folder.iterdir()
+    given = stacked(pack, first, second)
+    {"Make LBW": lambda: make_on(pack, tiny, "unit-other.safetensors", HOOK_VECTOR, given),
+     "Load LBW": lambda: nodes.LoadLBW().doit(file.name, prev_lbw_model=given),
+     "Stack LBW, prev_lbw_model": lambda: stack(pack, first, 0.6, 1.4, prev_lbw_model=given),
+     "Stack LBW, lbw_model": lambda: stack(pack, given, 0.6, 1.4, prev_lbw_model=first)}[node]()
+    assert_equal_weights(weights(*nodes.ApplyLBW.doit(tiny.model, tiny.clip, 1.0, 1.0, given)), chained(pack, tiny, first, second))
+
+
 def test_a_patch_applied_through_a_function_below_a_stack_stops_the_save_with_its_name(pack, two_lbw_models, lbw_folder):
     import comfy.lora
     import comfy.utils
@@ -1140,11 +1154,23 @@ def test_a_shipped_file_that_cannot_be_read_stops_nothing_and_every_weight_goes_
     assert lbw(pack, tiny, "%default=0, base=0.5, in=1, all.cross=1, double.image=1")[1] == "0.5"
 
 
+def lbw_example():
+    return (ROOT / "resources" / "lbw-blocks.custom.yaml.example").read_text(encoding="utf-8")
+
+
+def uncommented_lbw_example():
+    return re.sub(r"^  # ", "  ", lbw_example(), flags=re.M)
+
+
 def test_the_example_of_the_custom_file_changes_nothing_until_its_lines_are_used(pack, tmp_path):
-    example = (ROOT / "resources" / "lbw-blocks.custom.yaml.example").read_text(encoding="utf-8")
     shipped = lbw_blocks(pack, tmp_path, "")
-    assert lbw_blocks(pack, tmp_path, example) == shipped
-    assert lbw_blocks(pack, tmp_path, re.sub(r"^  # ", "  ", example, flags=re.M)) != shipped
+    assert lbw_blocks(pack, tmp_path, lbw_example()) == shipped
+    assert lbw_blocks(pack, tmp_path, uncommented_lbw_example()) != shipped
+
+
+def test_no_line_of_the_example_of_the_custom_file_is_left_out_when_it_is_used(pack, tmp_path, caplog):
+    lbw_blocks(pack, tmp_path, uncommented_lbw_example())
+    assert caplog.messages == []
 
 
 @pytest.mark.parametrize("spec,populated", [
