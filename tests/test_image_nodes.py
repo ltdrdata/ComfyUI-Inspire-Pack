@@ -2,12 +2,14 @@ import base64
 import io
 import json
 import logging
+import random
 
 import pytest
 import torch
-from PIL import Image
+from PIL import Image, PngImagePlugin
 
 RED, GREEN, BLUE = (255, 0, 0), (0, 255, 0), (0, 0, 255)
+WHITE, YELLOW = (255, 255, 255), (255, 255, 0)
 
 
 def data_url(image):
@@ -150,6 +152,173 @@ def test_the_directory_loaders_say_what_is_missing(pack, tmp_path):
         assert str(error.value) == f"Directory '{missing}' cannot be found."
         with pytest.raises(FileNotFoundError):
             node.load_images(str(tmp_path))
+
+
+def pixels(image):
+    return [[tuple(round(value * 255) for value in pixel) for pixel in row] for row in image.tolist()]
+
+
+def test_the_directory_loaders_give_a_palette_picture_no_mask_and_turn_a_still_by_its_exif_orientation(pack, tmp_path):
+    palette = Image.new("P", (2, 4))
+    palette.putpalette(BLUE + RED)
+    palette.putpixel((1, 0), 1)
+    palette.save(tmp_path / "unit-1.png", transparency=0)
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    still = Image.new("RGBA", (4, 2), RED + (255,))
+    still.putpixel((0, 0), WHITE + (255,))
+    still.putpixel((3, 1), RED + (0,))
+    still.save(tmp_path / "unit-2.png", exif=exif)
+    # a mask comes only from an alpha channel; orientation 6 shows the still a quarter turned clockwise, its mask with it
+    expected_pictures = [[[BLUE, RED]] + [[BLUE, BLUE]] * 3, [[RED, WHITE]] + [[RED, RED]] * 3]
+    expected_mask = [[0.0, 0.0]] * 3 + [[1.0, 0.0]]
+    images, masks, _ = pack.image_util.LoadImagesFromDirList().load_images(str(tmp_path), sort_method="Alphabetical (ASC)")
+    assert [pixels(image[0]) for image in images] == expected_pictures
+    assert masks[0].shape == (64, 64) and not masks[0].any() and masks[1].tolist() == expected_mask
+    batch, mask, count, _ = pack.image_util.LoadImagesFromDirBatch().load_images(str(tmp_path), sort_method="Alphabetical (ASC)")
+    assert count == 2 and [pixels(picture) for picture in batch] == expected_pictures
+    assert mask.tolist() == [[[0.0, 0.0]] * 4, expected_mask]
+
+
+@pytest.fixture(params=["webp", "png"])
+def animated_folder(tmp_path, request):
+    Image.new("RGB", (8, 8), RED).save(tmp_path / "unit-1.png")
+    pictures = [Image.new("RGB", (8, 8), color) for color in (GREEN, BLUE, WHITE)]
+    pictures[0].save(tmp_path / f"unit-2.{request.param}", save_all=True, append_images=pictures[1:], lossless=True)
+    Image.new("RGB", (8, 8), YELLOW).save(tmp_path / "unit-3.png")
+    return tmp_path
+
+
+def test_load_image_batch_from_dir_takes_every_frame_of_an_animated_picture_in_its_place(pack, animated_folder):
+    image, mask, count, paths = pack.image_util.LoadImagesFromDirBatch().load_images(str(animated_folder), sort_method="Alphabetical (ASC)")
+    assert count == 5 and image.shape == (5, 8, 8, 3)
+    assert colors(image) == [RED, GREEN, BLUE, WHITE, YELLOW]
+    assert mask.shape == (5, 64, 64) and not mask.any()
+    assert json.loads(paths) == [str(path) for path in sorted(animated_folder.iterdir())]
+
+
+def test_load_image_list_from_dir_gives_an_animated_picture_as_one_item_that_holds_its_frames(pack, animated_folder):
+    images, masks, paths = pack.image_util.LoadImagesFromDirList().load_images(str(animated_folder), sort_method="Alphabetical (ASC)")
+    assert [image.shape for image in images] == [(1, 8, 8, 3), (3, 8, 8, 3), (1, 8, 8, 3)]
+    assert [colors(image) for image in images] == [[RED], [GREEN, BLUE, WHITE], [YELLOW]]
+    assert [mask.shape for mask in masks] == [(64, 64), (3, 64, 64), (64, 64)] and not any(mask.any() for mask in masks)
+    assert paths == [str(path) for path in sorted(animated_folder.iterdir())]
+
+
+def test_image_load_cap_and_start_index_of_the_directory_loaders_count_files_not_frames(pack, animated_folder):
+    image, _, count, paths = pack.image_util.LoadImagesFromDirBatch().load_images(str(animated_folder), 2, 1, sort_method="Alphabetical (ASC)")
+    images, _, listed = pack.image_util.LoadImagesFromDirList().load_images(str(animated_folder), 2, 1, sort_method="Alphabetical (ASC)")
+    assert count == 4 and colors(image) == [GREEN, BLUE, WHITE, YELLOW]
+    assert [colors(image) for image in images] == [[GREEN, BLUE, WHITE], [YELLOW]]
+    assert json.loads(paths) == listed == [str(path) for path in sorted(animated_folder.iterdir())[1:]]
+
+
+@pytest.mark.parametrize("extension", ["webp", "png"])
+def test_the_directory_loaders_give_each_frame_its_own_transparency(pack, tmp_path, extension):
+    pictures = [Image.new("RGBA", (4, 2), RED + (255,)) for _ in range(3)]
+    for index, picture in enumerate(pictures):
+        picture.putpixel((index, 0), RED + (0,))
+    pictures[0].save(tmp_path / f"unit-1.{extension}", save_all=True, append_images=pictures[1:], lossless=True)
+    expected = [[[1.0 if x == index else 0.0 for x in range(4)], [0.0] * 4] for index in range(3)]
+    _, mask, count, _ = pack.image_util.LoadImagesFromDirBatch().load_images(str(tmp_path))
+    _, masks, _ = pack.image_util.LoadImagesFromDirList().load_images(str(tmp_path))
+    assert count == 3 and mask.tolist() == expected
+    assert [mask.tolist() for mask in masks] == [expected]
+
+
+def test_the_directory_loaders_blend_a_frame_of_an_animated_png_over_the_frame_before_it(pack, tmp_path):
+    # half transparent blue over opaque red is opaque, in the APNG spec and in core Load Image
+    Image.new("RGBA", (4, 2), RED + (255,)).save(tmp_path / "unit-1.png", save_all=True, append_images=[Image.new("RGBA", (4, 2), BLUE + (128,))], blend=PngImagePlugin.Blend.OP_OVER)
+    image, mask, count, _ = pack.image_util.LoadImagesFromDirBatch().load_images(str(tmp_path))
+    images, masks, _ = pack.image_util.LoadImagesFromDirList().load_images(str(tmp_path))
+    assert count == 2 and colors(image) == colors(images[0]) == [RED, (127, 0, 128)]
+    assert mask.shape == masks[0].shape == (2, 2, 4)
+    assert [round(value * 255) for value in mask.amax(dim=(1, 2)).tolist() + masks[0].amax(dim=(1, 2)).tolist()] == [0, 0, 0, 0]
+
+
+def test_the_directory_loaders_leave_out_the_default_image_of_an_animated_png_that_is_not_one_of_its_frames(pack, tmp_path):
+    pictures = [Image.new("RGB", (8, 8), color) for color in (WHITE, GREEN, BLUE)]
+    pictures[0].save(tmp_path / "unit-1.png", save_all=True, append_images=pictures[1:], default_image=True)
+    image, _, count, _ = pack.image_util.LoadImagesFromDirBatch().load_images(str(tmp_path))
+    images, _, _ = pack.image_util.LoadImagesFromDirList().load_images(str(tmp_path))
+    assert count == 2 and colors(image) == [GREEN, BLUE]
+    assert [colors(image) for image in images] == [[GREEN, BLUE]]
+
+
+@pytest.mark.parametrize("extension", ["webp", "png"])
+def test_the_directory_loaders_turn_every_frame_by_the_exif_orientation_of_its_file(pack, tmp_path, extension):
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    pictures = [Image.new("RGB", (8, 4), color) for color in (RED, GREEN, BLUE)]
+    for picture in pictures:
+        picture.putpixel((0, 0), WHITE)
+    pictures[0].save(tmp_path / f"unit-1.{extension}", save_all=True, append_images=pictures[1:], lossless=True, exif=exif)
+    image, _, count, _ = pack.image_util.LoadImagesFromDirBatch().load_images(str(tmp_path))
+    images, _, _ = pack.image_util.LoadImagesFromDirList().load_images(str(tmp_path))
+    assert count == 3 and image.shape == images[0].shape == (3, 8, 4, 3)
+    assert colors(image) == colors(images[0]) == [RED, GREEN, BLUE]
+    assert [frame[0, 3].tolist() for frame in image] == [[1.0, 1.0, 1.0]] * 3
+
+
+def test_the_directory_loaders_name_the_file_whose_frames_cannot_be_read(pack, tmp_path):
+    Image.new("RGB", (8, 8), RED).save(tmp_path / "unit-1.png")
+    buffer = io.BytesIO()
+    pictures = [Image.new("RGB", (8, 8), color) for color in (GREEN, BLUE, WHITE)]
+    pictures[0].save(buffer, format="WEBP", save_all=True, append_images=pictures[1:], lossless=True)
+    data = bytearray(buffer.getvalue())
+    at = data.rfind(b"VP8L") + 13  # the picture data of the last frame, after its header
+    data[at:at + 4] = bytes(value ^ 0xFF for value in data[at:at + 4])
+    (tmp_path / "unit-2.webp").write_bytes(data)
+    for node in (pack.image_util.LoadImagesFromDirBatch(), pack.image_util.LoadImagesFromDirList()):
+        with pytest.raises(OSError) as error:
+            node.load_images(str(tmp_path))
+        assert f"'{tmp_path / 'unit-2.webp'}'" in str(error.value)
+
+
+def test_the_directory_loaders_name_a_png_with_a_broken_chunk_name(pack, tmp_path):
+    Image.new("RGB", (8, 8), RED).save(tmp_path / "unit-1.png")
+    buffer = io.BytesIO()
+    Image.frombytes("L", (300, 300), random.Random(1).randbytes(300 * 300)).save(buffer, format="PNG")  # noise, so that the picture data takes two chunks
+    data = bytearray(buffer.getvalue())
+    data[data.index(b"IDAT", data.index(b"IDAT") + 4)] = 0x1F
+    (tmp_path / "unit-2.png").write_bytes(data)
+    for node in (pack.image_util.LoadImagesFromDirBatch(), pack.image_util.LoadImagesFromDirList()):
+        with pytest.raises(OSError) as error:
+            node.load_images(str(tmp_path))
+        assert f"'{tmp_path / 'unit-2.png'}'" in str(error.value)
+
+
+def test_the_directory_loaders_stop_on_an_animated_png_cut_in_its_first_frame_and_name_it(pack, tmp_path):
+    Image.new("RGB", (8, 8), RED).save(tmp_path / "unit-1.png")
+    buffer = io.BytesIO()
+    pictures = [Image.new("RGB", (8, 8), color) for color in (GREEN, BLUE, WHITE)]
+    pictures[0].save(buffer, format="PNG", save_all=True, append_images=pictures[1:])
+    data = buffer.getvalue()
+    at = data.find(b"IDAT")
+    (tmp_path / "unit-2.png").write_bytes(data[:at + 4 + int.from_bytes(data[at - 4:at], "big") // 2])  # cut in the data of the first frame
+    Image.new("RGB", (8, 8), YELLOW).save(tmp_path / "unit-3.png")
+    for node in (pack.image_util.LoadImagesFromDirBatch(), pack.image_util.LoadImagesFromDirList()):
+        with pytest.raises(OSError) as error:
+            node.load_images(str(tmp_path))
+        assert f"'{tmp_path / 'unit-2.png'}'" in str(error.value)
+
+
+def test_the_directory_loaders_take_only_the_first_picture_of_an_mpo_file(pack, tmp_path):
+    Image.new("RGB", (8, 8), RED).save(tmp_path / "unit-1.jpg", format="MPO", save_all=True, append_images=[Image.new("RGB", (8, 8), BLUE)])
+    image, _, count, _ = pack.image_util.LoadImagesFromDirBatch().load_images(str(tmp_path))
+    images, _, _ = pack.image_util.LoadImagesFromDirList().load_images(str(tmp_path))
+    assert count == 1 and image.shape == (1, 8, 8, 3) and [image.shape for image in images] == [(1, 8, 8, 3)]
+    assert [round(value) for value in image[0, 0, 0].tolist()] == [round(value) for value in images[0][0, 0, 0].tolist()] == [1, 0, 0]
+
+
+def test_the_directory_loaders_leave_out_a_frame_of_another_size_than_the_first(pack, tmp_path):
+    # no WEBP or PNG holds frames of two sizes; a TIFF under a .png name does
+    pages = [Image.new("RGB", (8, 8), RED), Image.new("RGB", (4, 4), BLUE), Image.new("RGB", (8, 8), GREEN)]
+    pages[0].save(tmp_path / "unit-1.png", format="TIFF", save_all=True, append_images=pages[1:])
+    image, _, count, _ = pack.image_util.LoadImagesFromDirBatch().load_images(str(tmp_path))
+    images, _, _ = pack.image_util.LoadImagesFromDirList().load_images(str(tmp_path))
+    assert count == 2 and colors(image) == [RED, GREEN]
+    assert [colors(image) for image in images] == [[RED, GREEN]]
 
 
 def frames(count):
