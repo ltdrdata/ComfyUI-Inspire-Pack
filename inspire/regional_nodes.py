@@ -898,7 +898,8 @@ class RegionalCFG:
             return x - cfg_result
 
         m = model.clone()
-        m.set_model_sampler_cfg_function(regional_cfg)
+        # at cfg 1.0 ComfyUI skips the negative prompt, which every part of the mask that is not 1 needs
+        m.set_model_sampler_cfg_function(regional_cfg, disable_cfg1_optimization=bool((mask != 1).any()))
         return (m,)
 
 

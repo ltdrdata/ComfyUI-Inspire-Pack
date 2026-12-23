@@ -125,19 +125,38 @@ def test_a_regional_seed_explorer_that_cannot_vary_the_noise_names_itself_and_pa
     assert [record.getMessage() for record in caplog.records] == [f"[Inspire Pack] IGNORED: {node} is failed."]
 
 
-def test_regional_cfg_applies_the_cfg_inside_the_mask_and_the_uncond_outside(pack):
-    import comfy.model_patcher
+def denoise_a_step(patched, cfg):
+    import comfy.conds
     import comfy.samplers
-    cpu = torch.device("cpu")
-    model = comfy.model_patcher.ModelPatcher(torch.nn.Linear(1, 1), cpu, cpu)
-    mask = torch.zeros(16, 16)
-    mask[:, :8] = 1.0
+    asked = []
+
+    def apply_model(x, t, value, transformer_options):
+        asked.extend(value.flatten().tolist())
+        return value.expand_as(x)
+
+    def prompt(value):
+        return [{"model_conds": {"value": comfy.conds.CONDRegular(torch.full((1, 1, 1, 1), value))}, "uuid": None}]
+    model = SimpleNamespace(apply_model=apply_model, memory_required=lambda *args, **kwargs: 0, current_patcher=patched)
+    negative, positive = prompt(0.5), prompt(2.0)
+    out = comfy.samplers.sampling_function(model, torch.zeros(1, 4, 4, 4), torch.ones(1), negative, positive, cfg, patched.model_options)
+    return out, sorted(asked)
+
+
+@pytest.mark.parametrize("cfg", [7.0, 1.0])
+@pytest.mark.parametrize("values", [(1.0, 0.5, 0.0, 0.0), (1.0, 1.0, 0.5, 0.5), (1.0, 1.0, 1.5, 1.5)], ids=["1, 0.5 and 0", "1 and 0.5", "1 and 1.5"])
+def test_regional_cfg_denoises_each_part_of_the_mask_at_the_cfg_times_its_value(pack, values, cfg):
+    model = model_patcher()
+    mask = torch.tensor(values).repeat_interleave(4).expand(16, 16)
     (patched,) = pack.regional_nodes.RegionalCFG.doit(model, mask)
-    cond, uncond, x = torch.full((1, 4, 4, 4), 2.0), torch.full((1, 4, 4, 4), 0.5), torch.zeros(1, 4, 4, 4)
-    out = comfy.samplers.cfg_function(patched.model, cond, uncond, 7.0, x, torch.ones(1), model_options=patched.model_options)
-    assert torch.equal(out[..., :2], torch.full((1, 4, 4, 2), 0.5 + 1.5 * 7.0))
-    assert torch.equal(out[..., 2:], torch.full((1, 4, 4, 2), 0.5))
+    out, _ = denoise_a_step(patched, cfg)
+    assert out[0, 0, 0].tolist() == [0.5 + 1.5 * cfg * value for value in values]
     assert "sampler_cfg_function" not in model.model_options
+
+
+def test_regional_cfg_with_a_mask_of_ones_leaves_a_run_at_cfg_1_without_the_negative_prompt(pack):
+    (patched,) = pack.regional_nodes.RegionalCFG.doit(model_patcher(), torch.ones(16, 16))
+    out, asked = denoise_a_step(patched, 1.0)
+    assert out[0, 0, 0].tolist() == [2.0] * 4 and asked == [2.0]
 
 
 def test_apply_regional_ipadapters_applies_each_entry_with_the_models_of_the_pipe(pack, monkeypatch):
