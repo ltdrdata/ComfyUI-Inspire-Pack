@@ -76,6 +76,31 @@ def mix_noise(from_noise, to_noise, strength, variation_method):
     return mixed_noise
 
 
+def noise_draws(latent_image, seed, noise_inds, noise_device, incremental_seed_mode, new_generator):
+    def draw(batch_size, seed):
+        generator = new_generator(noise_device, seed)
+        while True:
+            yield torch.randn([batch_size] + list(latent_image.size())[1:], dtype=latent_image.dtype, layout=latent_image.layout,
+                              generator=generator, device=noise_device)
+
+    if incremental_seed_mode != "comfy":
+        batch_inds = range(latent_image.size()[0]) if noise_inds is None else noise_inds
+        pictures = [draw(1, seed+i if incremental_seed_mode == "incremental" else seed) for i in batch_inds]
+        while True:
+            yield torch.cat([next(picture) for picture in pictures], dim=0)
+    elif noise_inds is None:
+        yield from draw(latent_image.size()[0], seed)
+    else:
+        source_batch = draw(1, seed)
+        while True:
+            noises = {}
+            for i in range(max(noise_inds) + 1):
+                noise = next(source_batch)
+                if i in noise_inds:
+                    noises[i] = noise
+            yield torch.cat([noises[i] for i in noise_inds], dim=0)
+
+
 def prepare_noise(latent_image, seed, noise_inds=None, noise_device="cpu", incremental_seed_mode="comfy", variation_seed=None, variation_strength=None, variation_method="linear"):
     """
     creates random noise given a latent image and a seed.
@@ -108,64 +133,15 @@ def prepare_noise(latent_image, seed, noise_inds=None, noise_device="cpu", incre
 
             return mixed_noise
 
-    batch_inds = range(latent_size[0]) if noise_inds is None else noise_inds
-
-    # method: incremental seed batch noise
-    if incremental_seed_mode == "incremental":
-        latents = None
-        for i in batch_inds:
-            generator = noise_generator(noise_device, seed+i)
-
-            latent = torch.randn(latent_size_1batch, dtype=latent_image.dtype, layout=latent_image.layout,
-                                 generator=generator, device=noise_device)
-
-            latent = apply_variation(latent)
-
-            if latents is None:
-                latents = latent
-            else:
-                latents = torch.cat((latents, latent), dim=0)
-
-        return latents
+    noise = next(noise_draws(latent_image, seed, noise_inds, noise_device, incremental_seed_mode, noise_generator))
 
     # method: incremental variation batch noise
-    elif incremental_seed_mode.startswith("variation str inc"):
-        latents = None
-        for i in batch_inds:
-            generator = noise_generator(noise_device, seed)
+    if incremental_seed_mode.startswith("variation str inc"):
+        batch_inds = range(latent_size[0]) if noise_inds is None else noise_inds
+        step = float(incremental_seed_mode[18:])
+        return torch.cat([apply_variation(latent, step*i) for i, latent in zip(batch_inds, noise.split(1))], dim=0)
 
-            latent = torch.randn(latent_size_1batch, dtype=latent_image.dtype, layout=latent_image.layout,
-                                 generator=generator, device=noise_device)
-
-            step = float(incremental_seed_mode[18:])
-            latent = apply_variation(latent, step*i)
-
-            if latents is None:
-                latents = latent
-            else:
-                latents = torch.cat((latents, latent), dim=0)
-
-        return latents
-
-    # method: comfy batch noise
-    generator = noise_generator(noise_device, seed)
-
-    if noise_inds is None:
-        latents = torch.randn(latent_image.size(), dtype=latent_image.dtype, layout=latent_image.layout,
-                              generator=generator, device=noise_device)
-        latents = apply_variation(latents)
-        return latents
-
-    unique_inds, inverse = np.unique(noise_inds, return_inverse=True)
-    noises = []
-    for i in range(unique_inds[-1] + 1):
-        noise = torch.randn([1] + list(latent_image.size())[1:], dtype=latent_image.dtype, layout=latent_image.layout,
-                            generator=generator, device=noise_device)
-        if i in unique_inds:
-            noises.append(noise)
-    noises = [noises[i] for i in inverse]
-    noises = torch.cat(noises, axis=0)
-    return apply_variation(noises)
+    return apply_variation(noise)
 
 
 def pil2tensor(image):

@@ -1,3 +1,4 @@
+import inspect
 import math
 from types import SimpleNamespace
 
@@ -85,6 +86,216 @@ def test_internal_seed_is_the_seed_the_sampler_gets_and_noise_seed_makes_the_noi
     other = node.get_noise(5, "CPU", "comfy", 0, 0.0, internal_seed=9)[0]
     assert other.seed == 9
     assert torch.equal(other.generate_noise(latent()), plain.generate_noise(latent()))
+
+
+@pytest.fixture
+def model(pack):
+    import comfy.model_base
+    import comfy.model_patcher
+    import comfy.supported_models
+
+    class NoNoise(torch.nn.Module):
+        dtype = torch.float32
+
+        def __init__(self, **kwargs):
+            super().__init__()
+
+        def forward(self, x, *args, **kwargs):
+            return torch.zeros_like(x)
+
+    cpu = torch.device("cpu")
+    config = comfy.supported_models.SD15({})
+    config.set_inference_dtype(torch.float32, None)
+    return comfy.model_patcher.ModelPatcher(comfy.model_base.BaseModel(config, device=cpu, unet_model=NoNoise), cpu, cpu)
+
+
+PROMPT = [[torch.zeros(1, 1, 8), {}]]
+
+
+@pytest.fixture
+def sampling(pack, model, monkeypatch):
+    import comfy.sample
+    import nodes
+
+    def separated_sample(model, add_noise, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent_image, start_at_step, end_at_step,
+                         return_with_leftover_noise, noise, callback, scheduler_func):
+        samples = comfy.sample.sample(model, noise, steps, cfg, sampler_name, scheduler, positive, negative, latent_image["samples"], start_step=start_at_step,
+                                      last_step=end_at_step, force_full_denoise=not return_with_leftover_noise, callback=callback, disable_pbar=True, seed=seed)
+        return {**latent_image, "samples": samples}
+
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "RegionalSampler", SimpleNamespace(separated_sample=separated_sample))
+
+    def sample(node="KSampler", noise_mode="GPU(=A1111)", batch=1, batch_index=None, **widgets):
+        node = pack.mappings[f"{node} //Inspire"]
+        latent_image = latent(batch) if batch_index is None else {**latent(batch), "batch_index": batch_index}
+        values = dict(model=model, positive=PROMPT, negative=PROMPT, basic_pipe=(model, None, None, PROMPT, PROMPT), latent_image=latent_image, seed=5, noise_seed=5, steps=4, cfg=1.0,
+                      sampler_name="euler_ancestral", scheduler="normal", denoise=1.0, noise_mode=noise_mode, batch_seed_mode="incremental", variation_seed=9,
+                      variation_strength=0.0, internal_seed=77, add_noise=True, start_at_step=0, end_at_step=10000, return_with_leftover_noise=False,
+                      interval=1, omit_start_latent=True, omit_final_latent=False)
+        inputs = node.INPUT_TYPES()
+        names = [name for name in {**inputs["required"], **inputs["optional"]} if name in values]
+        return getattr(node(), node.FUNCTION)(**{**{name: values[name] for name in names}, **widgets})[0]["samples"]
+    return sample
+
+
+@pytest.fixture
+def received(sampling, monkeypatch):
+    import comfy.k_diffusion.sampling as k_diffusion
+
+    def run(*args, **kwargs):
+        noises = []
+
+        def euler_ancestral(model, x, sigmas, extra_args=None, callback=None, disable=None, noise_sampler=None):
+            draw = noise_sampler or k_diffusion.default_noise_sampler(x, seed=extra_args["seed"])
+            starting_noise = x / (1 + sigmas[0] ** 2) ** 0.5
+            noises.append(starting_noise)
+            noises.extend(draw(sigma, sigma_next) for sigma, sigma_next in zip(sigmas, sigmas[1:]) if sigma_next > 0)
+            return x
+        with monkeypatch.context() as patch:
+            patch.setattr(k_diffusion, "sample_euler_ancestral", euler_ancestral)
+            sampling(*args, **kwargs)
+        return noises
+    return run
+
+
+def generator_draws(seed, count, pictures=1):
+    generator = torch.Generator().manual_seed(seed)
+    return [torch.randn(pictures, 4, 8, 12, generator=generator) for _ in range(count)]
+
+
+def assert_noises(noises, expected):
+    assert len(noises) == len(expected)
+    assert_close(noises[0], expected[0])
+    for noise, other in zip(noises[1:], expected[1:]):
+        assert torch.equal(noise, other)
+
+
+A1111_MODES = ["GPU(=A1111)", "CPU(=A1111)"]
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+@pytest.mark.parametrize("batch_index,seeds", [(None, [5, 6]), ([2, 0], [7, 5])])
+def test_a1111_noise_modes_draw_the_step_noise_of_each_picture_from_the_generator_of_its_starting_noise(received, noise_mode, batch_index, seeds):
+    noises = received(noise_mode=noise_mode, batch=2, batch_index=batch_index)
+    assert_noises(noises, [torch.cat(pictures) for pictures in zip(*(generator_draws(seed, 4) for seed in seeds))])
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+def test_a1111_noise_modes_draw_the_step_noise_of_a_comfy_batch_from_its_one_generator(received, noise_mode):
+    assert_noises(received(noise_mode=noise_mode, batch=2, batch_seed_mode="comfy"), generator_draws(5, 4, pictures=2))
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+def test_a1111_noise_modes_never_add_the_starting_noise_of_a_picture_taken_from_a_comfy_batch_again(received, noise_mode):
+    draws = generator_draws(5, 12)
+    assert_noises(received(noise_mode=noise_mode, batch_index=[2], batch_seed_mode="comfy"), draws[2::3])
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+@pytest.mark.parametrize("batch_seed_mode,strength,seeds", [("incremental", 0.3, [5, 6]), ("variation str inc:0.05", 0.1, [5, 5])])
+def test_a_variation_changes_the_starting_noise_and_not_the_step_noise_of_the_a1111_noise_modes(pack, received, noise_mode, batch_seed_mode, strength, seeds):
+    start, *steps = received(noise_mode=noise_mode, batch=2, batch_seed_mode=batch_seed_mode, variation_strength=strength)
+    varied = inspire(pack, 5, 2, batch_seed_mode, strength=strength, variation_seed=9)
+    assert_noises([start, *steps], [varied, *[torch.cat(pictures) for pictures in zip(*(generator_draws(seed, 4)[1:] for seed in seeds))]])
+
+
+def test_every_sampler_of_comfyui_draws_as_many_noises_per_step_as_the_nodes_count(pack, model):
+    import comfy.sample
+    import comfy.samplers
+    a1111_compat, steps, draws = pack.a1111_compat, 8, {}
+    sigmas = comfy.samplers.calculate_sigmas(model.get_model_object("model_sampling"), "normal", steps + 2)[:steps + 1]
+    for name in comfy.samplers.KSampler.SAMPLERS:
+        sampler = comfy.samplers.sampler_object(name)
+        if "noise_sampler" not in inspect.signature(sampler.sampler_function).parameters or name in a1111_compat.BROWNIAN_TREE_SAMPLERS:
+            continue
+        calls = []
+        sampler.extra_options = {"noise_sampler": lambda sigma, sigma_next: calls.append(sigma) or torch.zeros(1, 4, 8, 12)}
+        comfy.sample.sample_custom(model, core(5), 1.0, sampler, sigmas, PROMPT, PROMPT, latent()["samples"], disable_pbar=True, seed=5)
+        draws[name] = len(calls)
+
+    # They draw in some of the steps or, with their eta of 0, in none.
+    for name in ("sa_solver", "sa_solver_pece", "res_multistep", "res_multistep_cfg_pp"):
+        assert draws.pop(name) < steps
+    assert draws == {name: steps * a1111_compat.NOISE_DRAWS_PER_STEP.get(name, 1) for name in draws}
+    assert a1111_compat.NOISE_DRAWS_PER_STEP.keys() <= draws.keys()
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+@pytest.mark.parametrize("widgets", [{}, dict(noise_opt=torch.ones(1, 4, 8, 12))], ids=["", "noise_opt"])
+def test_a_sampler_without_add_noise_goes_on_with_the_step_noise_of_the_sampler_before_it(received, noise_mode, widgets):
+    first = received("KSamplerAdvanced", noise_mode, end_at_step=2, return_with_leftover_noise=True)
+    second = received("KSamplerAdvanced", noise_mode, add_noise=False, start_at_step=2, **widgets)
+    assert_noises(first + second[1:], generator_draws(5, 4))
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+@pytest.mark.parametrize("sampler_name", ["euler_ancestral", "dpm_2_ancestral", "dpmpp_2s_ancestral", "exp_heun_2_x0_sde", "seeds_2", "seeds_3"])
+def test_two_samplers_that_share_the_steps_give_the_latent_of_one_sampler_in_the_a1111_noise_modes(sampling, noise_mode, sampler_name):
+    first = sampling("KSamplerAdvanced", noise_mode, sampler_name=sampler_name, steps=6, end_at_step=3, return_with_leftover_noise=True)
+    second = sampling("KSamplerAdvanced", noise_mode, sampler_name=sampler_name, steps=6, start_at_step=3, add_noise=False, latent_image={"samples": first})
+    assert_close(second, sampling("KSamplerAdvanced", noise_mode, sampler_name=sampler_name, steps=6), rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+def test_a_noise_from_noise_opt_takes_the_place_of_the_first_draw_of_the_a1111_noise_modes(received, noise_mode):
+    noise = core(9)
+    assert_noises(received("KSamplerAdvanced", noise_mode, noise_opt=noise), [noise, *generator_draws(5, 4)[1:]])
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+@pytest.mark.parametrize("batch_index", [None, [2]])
+@pytest.mark.parametrize("batch_seed_mode", ["incremental", "comfy"])
+def test_each_picture_of_a_noise_opt_for_more_pictures_than_the_latent_gets_a_step_noise_of_its_own(received, noise_mode, batch_index, batch_seed_mode):
+    noise = core(9, 2)
+    draws = generator_draws(5, 4, pictures=2) if batch_seed_mode == "comfy" else [torch.cat(pictures) for pictures in zip(generator_draws(5, 4), generator_draws(6, 4))]
+    assert_noises(received("KSamplerAdvanced", noise_mode, batch_index=batch_index, batch_seed_mode=batch_seed_mode, noise_opt=noise), [noise, *draws[1:]])
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+def test_each_picture_of_a_flow_model_gets_a_step_noise_of_its_own_with_one_noise_opt_for_all(received, model, noise_mode):
+    import comfy.model_sampling
+
+    class Flow(comfy.model_sampling.ModelSamplingDiscreteFlow, comfy.model_sampling.CONST):
+        pass
+
+    model.add_object_patch("model_sampling", Flow())
+    _, *steps = received("KSamplerAdvanced", noise_mode, batch=2, noise_opt=core(9))
+    assert_noises(steps, [torch.cat(pictures) for pictures in zip(generator_draws(5, 4)[1:], generator_draws(6, 4)[1:])])
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+def test_a_run_in_an_a1111_noise_mode_leaves_the_model_to_the_next_sampler_as_it_was(sampling, noise_mode):
+    before = sampling(noise_mode="CPU")
+    assert not torch.equal(sampling(noise_mode=noise_mode), before)
+    assert torch.equal(sampling(noise_mode="CPU"), before)
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+@pytest.mark.parametrize("node,widgets", [("KSampler", dict(steps=2, denoise=0.5)), ("KSamplerAdvanced", dict(start_at_step=2)), ("KSamplerAdvanced", dict(start_at_step=2, noise_opt=torch.ones(1, 4, 8, 12)))])
+def test_a_sampler_that_adds_noise_at_a_later_step_draws_its_step_noise_right_after_the_starting_noise(received, noise_mode, node, widgets):
+    [step] = received(node, noise_mode, **widgets)[1:]
+    assert torch.equal(step, generator_draws(5, 2)[1])
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+@pytest.mark.parametrize("node", ["KSampler", "KSamplerPipe", "KSamplerAdvanced", "KSamplerAdvancedPipe", "KSamplerProgress", "KSamplerAdvancedProgress"])
+def test_every_sampler_node_has_the_step_noise_of_the_a1111_noise_modes(received, node, noise_mode):
+    assert_noises(received(node, noise_mode), generator_draws(5, 4))
+
+
+@pytest.mark.parametrize("noise_mode,seed", [("CPU", 5), ("GPU+internal_seed", 77), ("CPU+internal_seed", 77)])
+def test_the_other_noise_modes_leave_the_step_noise_to_comfyui(received, noise_mode, seed):
+    from comfy.k_diffusion.sampling import default_noise_sampler
+    draw = default_noise_sampler(latent()["samples"], seed=seed)
+    assert_noises(received(noise_mode=noise_mode), [core(5), *[draw(None, None) for _ in range(3)]])
+
+
+@pytest.mark.parametrize("noise_mode", A1111_MODES)
+@pytest.mark.parametrize("sampler_name", ["euler", "dpmpp_2m", "dpm_fast", "dpmpp_sde", "dpmpp_sde_gpu", "dpmpp_2m_sde", "dpmpp_2m_sde_gpu", "dpmpp_2m_sde_heun", "dpmpp_2m_sde_heun_gpu",
+                                          "dpmpp_3m_sde", "dpmpp_3m_sde_gpu"])
+def test_a_sampler_without_step_noise_or_with_a_brownian_tree_samples_as_comfyui_does_in_the_a1111_noise_modes(sampling, noise_mode, sampler_name):
+    out = sampling(noise_mode=noise_mode, sampler_name=sampler_name)
+    assert out.any() and torch.equal(out, sampling(noise_mode="CPU", sampler_name=sampler_name))
 
 
 def explore(pack, prompt, enable_additional=False, seed=0, strength=0.0, mode="comfy", batch=1, method="linear"):
