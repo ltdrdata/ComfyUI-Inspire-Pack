@@ -73,12 +73,14 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
     * One prompts file can have multiple prompts separated by `---`. 
     * A prompt is written as `positive:<text>`, `negative:<text>` and `name:<text>`. Each of the three can be left out, a text can run over several lines, and the keys are read in any letter case. The file must be saved as UTF-8.
       ```
+      # 1, from c:/imagefolder
       positive:a cat on a sofa
       negative:text, watermark
       name:cat
       ---
       positive:a dog on the beach
       ```
+    * Lines above the first key of a prompt that start with `#` or `//` are comments and are not read. Below a key such a line is part of the text, and a `positive:`, `negative:` or `name:` in it is still read as a key. To leave a prompt out, put `#` in front of every line of it. `Load Single Prompt From File (Inspire)` still counts it, and stops when `index` points at it.
     * A file or folder that holds no prompt in this form stops the node with an error that names it. `Load Prompts From File (Inspire)` and `Load Single Prompt From File (Inspire)` read the same form.
     * e.g. `prompts/example`
     * **NOTE**: This node provides advanced option via `Show advanced`
