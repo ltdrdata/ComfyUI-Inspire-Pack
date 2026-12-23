@@ -9,10 +9,11 @@ except ImportError:
     jxl = False
 import comfy
 import folder_paths
+from comfy_api.latest import InputImpl
 import base64
 from io import BytesIO
 from .libs.utils import ByPassTypeTuple, empty_pil_tensor, empty_latent
-from PIL import Image
+from PIL import Image, ImageSequence
 import numpy as np
 import logging
 import re
@@ -58,6 +59,37 @@ def sort_by(items, base_path='.', method=None):
         return sorted(items, key=lambda x: get_timestamp(fullpath(x)), reverse=True)
     else:
         return items
+
+
+def image_frames(image_path):
+    with Image.open(image_path) as img:
+        if img.format == 'PNG' and img.is_animated:
+            # core Load Image reads an APNG with PyAV, and with Pillow only when PyAV gives no frame; Pillow does not blend the frames as the spec says
+            components = InputImpl.VideoFromFile(image_path).get_components()
+            if components.images.shape[0] > 0:
+                if components.alpha is None:
+                    return [(image[None,], None) for image in components.images]
+                return [(image[None,], 1. - alpha[..., -1]) for image, alpha in zip(components.images, components.alpha)]
+
+        frames = []
+        size = None
+        try:
+            for i in [img] if img.format == 'MPO' else ImageSequence.Iterator(img):
+                i = ImageOps.exif_transpose(i)
+                size = size or i.size
+                if i.size != size:
+                    continue
+                image = np.array(i.convert("RGB")).astype(np.float32) / 255.0
+                image = torch.from_numpy(image)[None,]
+                if 'A' in i.getbands():
+                    mask = np.array(i.getchannel('A')).astype(np.float32) / 255.0
+                    mask = 1. - torch.from_numpy(mask)
+                else:
+                    mask = None
+                frames.append((image, mask))
+        except (OSError, SyntaxError) as e:  # Pillow gives a SyntaxError for a broken chunk name of a PNG
+            raise OSError(f"Cannot read '{image_path}': {e}") from e
+        return frames
 
 
 class LoadImagesFromDirBatch:
@@ -123,19 +155,13 @@ class LoadImagesFromDirBatch:
                 continue
             if limit_images and image_count >= image_load_cap:
                 break
-            i = Image.open(image_path)
-            i = ImageOps.exif_transpose(i)
-            image = i.convert("RGB")
-            image = np.array(image).astype(np.float32) / 255.0
-            image = torch.from_numpy(image)[None,]
-            if 'A' in i.getbands():
-                mask = np.array(i.getchannel('A')).astype(np.float32) / 255.0
-                mask = 1. - torch.from_numpy(mask)
-                has_non_empty_mask = True
-            else:
-                mask = torch.zeros((64, 64), dtype=torch.float32, device="cpu")
-            images.append(image)
-            masks.append(mask)
+            for image, mask in image_frames(image_path):
+                if mask is None:
+                    mask = torch.zeros((64, 64), dtype=torch.float32, device="cpu")
+                else:
+                    has_non_empty_mask = True
+                images.append(image)
+                masks.append(mask)
             image_paths.append(image_path)
             image_count += 1
 
@@ -147,12 +173,13 @@ class LoadImagesFromDirBatch:
 
         else:
             image1 = images[0]
-            mask1 = None
+            batch_images = []
+            batch_masks = []
 
-            for image2 in images[1:]:
+            for image2 in images:
                 if image1.shape[1:] != image2.shape[1:]:
                     image2 = comfy.utils.common_upscale(image2.movedim(-1, 1), image1.shape[2], image1.shape[1], "bilinear", "center").movedim(1, -1)
-                image1 = torch.cat((image1, image2), dim=0)
+                batch_images.append(image2)
 
             for mask2 in masks:
                 if has_non_empty_mask:
@@ -163,12 +190,9 @@ class LoadImagesFromDirBatch:
                 else:
                     mask2 = mask2.unsqueeze(0)
 
-                if mask1 is None:
-                    mask1 = mask2
-                else:
-                    mask1 = torch.cat((mask1, mask2), dim=0)
+                batch_masks.append(mask2)
 
-            return (image1, mask1, len(images), json.dumps(image_paths), )
+            return (torch.cat(batch_images), torch.cat(batch_masks), len(images), json.dumps(image_paths), )
 
 
 def image_files(directory, image_load_cap=0, start_index=0, sort_method=None):
@@ -229,20 +253,10 @@ class LoadImagesFromDirList:
         file_paths = []
 
         for image_path in image_files(directory, image_load_cap, start_index, sort_method):
-            i = Image.open(image_path)
-            i = ImageOps.exif_transpose(i)
-            image = i.convert("RGB")
-            image = np.array(image).astype(np.float32) / 255.0
-            image = torch.from_numpy(image)[None,]
-
-            if 'A' in i.getbands():
-                mask = np.array(i.getchannel('A')).astype(np.float32) / 255.0
-                mask = 1. - torch.from_numpy(mask)
-            else:
-                mask = torch.zeros((64, 64), dtype=torch.float32, device="cpu")
-
-            images.append(image)
-            masks.append(mask)
+            frames = image_frames(image_path)
+            frame_masks = [torch.zeros((64, 64), dtype=torch.float32, device="cpu") if mask is None else mask for _, mask in frames]
+            images.append(torch.cat([image for image, _ in frames]))
+            masks.append(frame_masks[0] if len(frame_masks) == 1 else torch.stack(frame_masks))
             file_paths.append(str(image_path))
 
         return (images, masks, file_paths)
