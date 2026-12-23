@@ -4,6 +4,7 @@ import importlib
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -88,12 +89,16 @@ def comfyui(pack, monkeypatch):
     def validate(prompt):
         return asyncio.run(execution.validate_prompt("unit", prompt, None))[0]
 
-    def execute(prompt, outputs):
+    def run_on(executor, prompt, outputs, client_id="unit"):
+        # ComfyUI before 0.48.0 returns nothing and keeps the result on the executor
+        return executor.execute(prompt, str(uuid4()), {"client_id": client_id}, outputs) or executor
+
+    def execute(prompt, outputs, client_id="unit"):
         executor = execution.PromptExecutor(pack.prompt_server, cache_type=execution.CacheType.CLASSIC,
                                             cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
-        executor.execute(prompt, "unit", {}, outputs)
-        assert executor.success, executor.status_messages[-1]
-    return SimpleNamespace(validate=validate, execute=execute)
+        result = run_on(executor, prompt, outputs, client_id)
+        assert result.success, result.status_messages[-1]
+    return SimpleNamespace(validate=validate, run_on=run_on, execute=execute)
 
 
 @pytest.fixture

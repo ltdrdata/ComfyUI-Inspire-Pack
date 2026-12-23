@@ -118,17 +118,12 @@ def test_drop_items_ends_the_loop_after_the_current_item(pack, comfyui, tmp_path
 
 @pytest.mark.parametrize("drop,badges", [(False, ["1/3 steps", "2/3 steps", "3/3 steps"]), (True, ["1/3 steps"])], ids=["to-the-end", "drop-items"])
 def test_the_badge_of_foreach_list_counts_the_turns_that_ran(pack, comfyui, tmp_path, drop, badges):
-    import execution
     pictures(tmp_path)
-    executor = execution.PromptExecutor(pack.prompt_server, cache_type=execution.CacheType.CLASSIC,
-                                        cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
-    executor.execute(loop(tmp_path, initial=0xFFFFFF, drop=drop), "unit", {"client_id": "unit"}, ["6"])
-    assert executor.success, executor.status_messages[-1]
+    comfyui.execute(loop(tmp_path, initial=0xFFFFFF, drop=drop), ["6"])
     assert [data["text"] for event, data in pack.prompt_server.sent if event == "inspire/update_status"] == badges
 
 
 def test_two_loops_on_one_item_list_each_report_their_own_progress(pack, comfyui, tmp_path):
-    import execution
     pictures(tmp_path)
     prompt = loop(tmp_path)
     prompt.update({
@@ -137,12 +132,16 @@ def test_two_loops_on_one_item_list_each_report_their_own_progress(pack, comfyui
         "15": {"class_type": "ForeachListEnd //Inspire", "inputs": {"flow_control": ["13", 0], "remained_list": ["13", 1], "intermediate_output": ["14", 0]}},
         "16": {"class_type": "CacheBackendData //Inspire", "inputs": {"key": "unit second loop", "tag": "image", "data": ["15", 0]}},
     })
-    executor = execution.PromptExecutor(pack.prompt_server, cache_type=execution.CacheType.CLASSIC,
-                                        cache_args={"lru": 0, "ram": 0, "ram_inactive": 0})
-    executor.execute(prompt, "unit", {"client_id": "unit"}, ["6", "16"])
-    assert executor.success, executor.status_messages[-1]
+    comfyui.execute(prompt, ["6", "16"])
     assert colors(pack.backend_support.cache["unit second loop"][1][1]) == COLORS
     assert {data["node"] for event, data in pack.prompt_server.sent if event == "inspire/update_status"} == {"5", "15"}
+
+
+def test_a_loop_that_no_page_queued_runs_and_reports_its_progress_to_no_page(pack, comfyui, tmp_path):
+    pictures(tmp_path)
+    comfyui.execute(loop(tmp_path), ["6"], client_id=None)
+    assert colors(pack.backend_support.cache["unit loop"][1][1]) == COLORS
+    assert [event for event, _ in pack.prompt_server.sent if event == "inspire/update_status"] == []
 
 
 class Pair:

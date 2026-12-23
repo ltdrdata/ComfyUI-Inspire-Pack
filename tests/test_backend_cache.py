@@ -1,6 +1,5 @@
 import os
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 
@@ -284,8 +283,7 @@ def bridge(pack, comfyui, monkeypatch):
     def errors(prompt):
         assert comfyui.validate(prompt)
         pack.prompt_server.sent.clear()
-        executor.execute(prompt, str(uuid4()), {"client_id": "unit"}, ["after"])
-        return [data for event, data in executor.status_messages if event == "execution_error"]
+        return [data for event, data in comfyui.run_on(executor, prompt, ["after"]).status_messages if event == "execution_error"]
 
     def execute(prompt):
         taken = len(Taker.taken)
