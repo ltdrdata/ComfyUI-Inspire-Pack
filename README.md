@@ -62,8 +62,9 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
 
 ### Sampler nodes
   * `KSampler Progress (Inspire)` - In KSampler, the sampling process generates latent batches. By using `Video Combine` node from [ComfyUI-VideoHelperSuite](https://github.com/Kosinkadink/ComfyUI-VideoHelperSuite), you can create a video from the progress.
-  * `Scheduled CFGGuider (Inspire)` - This is a CFGGuider that adjusts the schedule from from_cfg to to_cfg using linear, log, and exp methods.
-  * `Scheduled PerpNeg CFGGuider (Inspire)` - This is a PerpNeg CFGGuider that adjusts the schedule from from_cfg to to_cfg using linear, log, and exp methods.
+  * `Scheduled CFGGuider (Inspire)` - This is a CFGGuider that adjusts the schedule from from_cfg to to_cfg using linear, log, exp, and cos methods.
+  * `Scheduled PerpNeg CFGGuider (Inspire)` - This is a PerpNeg CFGGuider that adjusts the schedule from from_cfg to to_cfg using linear, log, exp, and cos methods.
+  * `cos` of these two nodes: the first step uses `from_cfg` and the second jumps close to `to_cfg`. The cfg is back at `from_cfg` halfway, then moves toward `to_cfg` again, and the last step uses `from_cfg`. For 6.5 to 1.0 in 10 steps: 6.5, 1.5, 2.9, 4.6, 6.0, 6.5, 6.0, 4.6, 2.9, 6.5. With more steps the second step gets closer to `to_cfg`; with fewer than about 6 steps little of this curve is left.
 
 
 ### Prompt Support - These are nodes for supporting prompt processing.
@@ -140,7 +141,7 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
       * `weight_type`, `weight_v2`, `combine_embeds`, `neg_image`, `embeds` and `neg_embeds` are set by `IPAdapter Pipe Options (Inspire)` between the helper and `Regional Adapter`.
       * For a color mask, `Regional Adapter By Color Mask (Inspire)` replaces `Regional IPAdapter By Color Mask`, and with `embeds` set by `IPAdapter Pipe Options` it replaces `Regional IPAdapter Encoded By Color Mask`.
       * `Apply Regional IPAdapters` took the model from the pipe. Link the `MODEL` output of `IPAdapter Model Helper`, which has the FaceID LoRA of a FaceID preset, to `model` of `Apply Regional Adapters`.
-      * `noise`, `unfold_batch` and `faceid_v2` of these nodes were never used.
+      * `noise`, `unfold_batch` and `faceid_v2` of these nodes have done nothing since V0.69. Older versions passed them to IPAdapter Plus.
   * `Apply Regional Adapters (Inspire)` - Applies `REGIONAL_ADAPTER` entries of any kind of adapter to a `MODEL` in the order of its inputs.
     * An entry that adds to the prompt itself, such as Redux, needs `positive` and adds to it in the order of the inputs, before the copies below.
     * An entry that gives its region its own copy of the prompt, such as InstantID, needs `positive` and `negative` and gets a copy of both, and the area that none of them covers keeps the plain prompt. Region masks of different sizes are stretched to one size, as the sampler stretches them to the latent.
