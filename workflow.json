@@ -1,0 +1,487 @@
+{
+  "id": "ca414001-9e13-4783-9372-37b8c6e3ad6c",
+  "revision": 0,
+  "last_node_id": 10,
+  "last_link_id": 9,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "pos": [
+        0,
+        0
+      ],
+      "size": [
+        340,
+        330
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            2
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "widgets_values": [
+        "two-people.png",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "two-people.png",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 2,
+      "type": "UltralyticsDetectorProvider",
+      "pos": [
+        0,
+        440
+      ],
+      "size": [
+        400,
+        80
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "UltralyticsDetectorProvider"
+      },
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "BBOX_DETECTOR",
+          "type": "BBOX_DETECTOR",
+          "links": null
+        },
+        {
+          "name": "SEGM_DETECTOR",
+          "type": "SEGM_DETECTOR",
+          "links": [
+            1
+          ]
+        }
+      ],
+      "widgets_values": [
+        "segm/person_yolov8m-seg.pt"
+      ],
+      "widgets_values_named": {
+        "model_name": "segm/person_yolov8m-seg.pt"
+      }
+    },
+    {
+      "id": 3,
+      "type": "SegmDetectorSEGS",
+      "pos": [
+        490,
+        0
+      ],
+      "size": [
+        400,
+        224
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "SegmDetectorSEGS"
+      },
+      "inputs": [
+        {
+          "name": "segm_detector",
+          "type": "SEGM_DETECTOR",
+          "link": 1
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 2
+        },
+        {
+          "name": "detailer_hook",
+          "shape": 7,
+          "type": "DETAILER_HOOK",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "SEGS",
+          "type": "SEGS",
+          "links": [
+            3,
+            8
+          ]
+        }
+      ],
+      "widgets_values": [
+        0.5,
+        10,
+        3,
+        10,
+        "all"
+      ],
+      "widgets_values_named": {
+        "threshold": 0.5,
+        "dilation": 10,
+        "crop_factor": 3,
+        "drop_size": 10,
+        "labels": "all"
+      }
+    },
+    {
+      "id": 4,
+      "type": "ImpactSEGSToMaskBatch",
+      "pos": [
+        980,
+        0
+      ],
+      "size": [
+        254,
+        26
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "ImpactSEGSToMaskBatch"
+      },
+      "inputs": [
+        {
+          "name": "segs",
+          "type": "SEGS",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            4,
+            5
+          ]
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "SelectNthMask //Inspire",
+      "pos": [
+        1324,
+        0
+      ],
+      "size": [
+        286,
+        58
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "SelectNthMask //Inspire"
+      },
+      "inputs": [
+        {
+          "name": "masks",
+          "type": "MASK",
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            6
+          ]
+        }
+      ],
+      "widgets_values": [
+        0
+      ],
+      "widgets_values_named": {
+        "idx": 0
+      }
+    },
+    {
+      "id": 6,
+      "type": "SelectNthMask //Inspire",
+      "pos": [
+        1324,
+        168
+      ],
+      "size": [
+        286,
+        58
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "SelectNthMask //Inspire"
+      },
+      "inputs": [
+        {
+          "name": "masks",
+          "type": "MASK",
+          "link": 5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "widgets_values": [
+        1
+      ],
+      "widgets_values_named": {
+        "idx": 1
+      }
+    },
+    {
+      "id": 7,
+      "type": "MaskPreview",
+      "pos": [
+        1700,
+        0
+      ],
+      "size": [
+        470,
+        330
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MaskPreview"
+      },
+      "inputs": [
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": 6
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mask",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "widgets_values": [],
+      "widgets_values_named": {}
+    },
+    {
+      "id": 8,
+      "type": "MaskPreview",
+      "pos": [
+        1700,
+        440
+      ],
+      "size": [
+        470,
+        330
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MaskPreview"
+      },
+      "inputs": [
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": 7
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mask",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "widgets_values": [],
+      "widgets_values_named": {}
+    },
+    {
+      "id": 9,
+      "type": "ImpactSEGSToMaskList",
+      "pos": [
+        980,
+        136
+      ],
+      "size": [
+        240,
+        26
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "ImpactSEGSToMaskList"
+      },
+      "inputs": [
+        {
+          "name": "segs",
+          "type": "SEGS",
+          "link": 8
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MASK",
+          "shape": 6,
+          "type": "MASK",
+          "links": [
+            9
+          ]
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "MaskPreview",
+      "pos": [
+        1700,
+        880
+      ],
+      "size": [
+        620,
+        300
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "properties": {
+        "Node name for S&R": "MaskPreview"
+      },
+      "inputs": [
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": 9
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mask",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "widgets_values": [],
+      "widgets_values_named": {}
+    }
+  ],
+  "links": [
+    [
+      1,
+      2,
+      1,
+      3,
+      0,
+      "SEGM_DETECTOR"
+    ],
+    [
+      2,
+      1,
+      0,
+      3,
+      1,
+      "IMAGE"
+    ],
+    [
+      3,
+      3,
+      0,
+      4,
+      0,
+      "SEGS"
+    ],
+    [
+      4,
+      4,
+      0,
+      5,
+      0,
+      "MASK"
+    ],
+    [
+      5,
+      4,
+      0,
+      6,
+      0,
+      "MASK"
+    ],
+    [
+      6,
+      5,
+      0,
+      7,
+      0,
+      "MASK"
+    ],
+    [
+      7,
+      6,
+      0,
+      8,
+      0,
+      "MASK"
+    ],
+    [
+      8,
+      3,
+      0,
+      9,
+      0,
+      "SEGS"
+    ],
+    [
+      9,
+      9,
+      0,
+      10,
+      0,
+      "MASK"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.9830693610049154,
+      "offset": [
+        315.16666666666674,
+        496.4
+      ]
+    },
+    "frontendVersion": "1.61.17"
+  },
+  "version": 0.4
+}
