@@ -2,6 +2,7 @@ import ast
 import asyncio
 import importlib
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -11,6 +12,43 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 collect_ignore = ["test_e2e_ui.py", "test_e2e_widget_catalog.py", "test_e2e_cache_bridge.py", "test_e2e_load_image.py", "test_e2e_global_seed.py", "test_e2e_composite_noise.py"]
+
+# albumentations, which insightface imports, asks pypi.org for its newest version when it is imported
+os.environ["NO_ALBUMENTATIONS_UPDATE"] = "1"
+
+
+refusals = []
+
+
+def stay_on_this_machine(event, args):
+    if event in ("socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"):
+        host = args[0]
+    # the address of a Unix socket is a path, and sendmsg() on a connected socket has none
+    elif event in ("socket.getnameinfo", "socket.connect", "socket.sendto", "socket.sendmsg") and isinstance(args[-1], tuple):
+        host = args[-1][0]
+    else:
+        return
+    host = host.decode() if isinstance(host, bytes) else str(host)
+    if host.lower() not in ("localhost", "127.0.0.1", "::1"):
+        refusals.append(f"Something tried to reach {host}. The tests reach localhost, 127.0.0.1 and ::1 only.")
+        pytest.fail(refusals[-1])
+
+
+sys.addaudithook(stay_on_this_machine)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call():
+    try:
+        return (yield)
+    finally:
+        message = "\n".join(refusals)
+        refusals.clear()
+        if message:
+            pytest.fail(message)
+
+
+pytest_runtest_setup = pytest_runtest_teardown = pytest_runtest_call
 
 
 class PromptServerStandIn:
