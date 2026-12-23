@@ -163,6 +163,26 @@ test('prompt builder: the same preset can be picked again and a call without a p
     assert.equal(widget(node, 'text').value, 'Close-Up, Close-Up');
 });
 
+test('prompt builder: a workflow saved with a preset name opens with the label, and that preset can be picked', async () => {
+    const { create } = await page();
+    const node = create('PromptBuilder //Inspire');
+    // The page sets the saved values and then calls onConfigure.
+    const saved = ['Angle of View', 'Close-Up', 'a fox'];
+    node.widgets.forEach((w, i) => { w.value = saved[i]; });
+    node.onConfigure?.({ widgets_values: saved });
+    assert.deepEqual(node.widgets.map(w => w.value), ['Angle of View', '#PRESET', 'a fox']);
+    await pick(node, 'preset', 'Close-Up');
+    assert.deepEqual(node.widgets.map(w => w.value), ['Angle of View', '#PRESET', 'a fox, Close-Up']);
+});
+
+test('prompt builder: a category that holds a nested map instead of a list offers only the label', async () => {
+    const { create } = await page({ presets: { Nested: { Inner: ['a', 'b'] } } });
+    const preset = widget(create('PromptBuilder //Inspire', { category: 'Nested' }), 'preset');
+    assert.deepEqual(preset.options.values(), ['#PRESET']);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(preset.options.values(), ['#PRESET']);
+});
+
 test('seed explorer: the button adds the additional seed with its strength', async () => {
     const { create } = await page();
     const node = create('SeedExplorer //Inspire', { seed_prompt: '', additional_seed: 5, additional_strength: 0.3 });

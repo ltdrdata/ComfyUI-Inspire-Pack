@@ -277,7 +277,7 @@ app.registerExtension({
 			const get_presets = () => {
 				const category = category_widget.value;
 				if(pb_cache[category])
-					return ["#PRESET", ...pb_cache[category]];
+					return Array.isArray(pb_cache[category]) ? ["#PRESET", ...pb_cache[category]] : ["#PRESET"];
 
 				if(!loading.has(category)) {
 					loading.add(category);
@@ -289,8 +289,8 @@ app.registerExtension({
 				return ["#PRESET"];
 			};
 
-			// Nodes 2.0 reads the object that was assigned to `options`, not properties redefined on it later.
-			// Assigning it again also makes the page read the list again.
+			// Nodes 2.0 copies `options`: it reads a getter once, before the presets arrive, and calls a function at each reading.
+			// Assigning `options` again makes the page read the list again.
 			const refresh_presets = () => {
 				preset_widget.options = { ...preset_widget.options, values: get_presets };
 			};
@@ -312,6 +312,13 @@ app.registerExtension({
 
 				// back to the label once the page has stored the pick, so the same preset can be picked again
 				queueMicrotask(() => { preset_widget.value = "#PRESET"; });
+			};
+
+			// back to the label after a load too: a saved workflow can hold the name of a preset
+			const onConfigure = node.onConfigure;
+			node.onConfigure = function() {
+				onConfigure?.apply(this, arguments);
+				preset_widget.value = "#PRESET";
 			};
 
 			preset_widget.serializeValue = (workflowNode, widgetIndex) => { return "#PRESET"; };
