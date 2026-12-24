@@ -120,6 +120,15 @@ HAND_WRITTEN = [
     ("an empty first line", "\npositive:a cat\nnegative:dark\n---\npositive:a dog\nnegative:noisy\n", [("a cat", "dark"), ("a dog", "noisy")]),
     ("capital letters in the keys", "Positive:a cat\nNegative:dark\n---\nPOSITIVE:a dog\nNEGATIVE:noisy\n", [("a cat", "dark"), ("a dog", "noisy")]),
     ("a separator line at the end", "positive:a cat\nnegative:dark\n---\npositive:a dog\nnegative:noisy\n---", [("a cat", "dark"), ("a dog", "noisy")]),
+    ("// lines above the first key", "// 1\n// c:/imagefolder\npositive:a cat\nnegative:dark\n-----\n// 2\n// c:/imagefolder\npositive:a dog\nnegative:noisy\n-----",
+     [("a cat", "dark"), ("a dog", "noisy")]),
+    ("# lines above the first key, indented and with empty lines", "# animals\n\n  # 1\n\npositive:a cat\nnegative:dark\n---\n#2\nnegative:noisy\npositive:a dog\n",
+     [("a cat", "dark"), ("a dog", "noisy")]),
+    ("a # in front of the first key, which leaves out that key only", "# positive:a cat\nnegative:dark\n---\npositive:a dog\nnegative:noisy\n", [("", "dark"), ("a dog", "noisy")]),
+    ("# and // lines below a key and a # right after a key, kept as text", "positive:a cat\n# 1\n// soft light\nnegative:dark\n---\npositive:# a dog\nnegative:noisy\n// 2\n",
+     [("a cat\n# 1\n// soft light", "dark"), ("# a dog", "noisy\n// 2")]),
+    ("a key in a # or // line below a key, read as that key", "positive:a cat\n# negative:dark\n---\npositive:a dog\n// name:dog\nnegative:noisy\n",
+     [("a cat\n#", "dark"), ("a dog\n//", "noisy")]),
 ]
 
 
@@ -137,6 +146,23 @@ def test_the_prompt_loaders_read_a_file_written_by_hand(pack, prompts, text, exp
 
     for index, prompt in enumerate(expected):
         assert pack.prompt_support.LoadSinglePromptFromFile.doit("unit/hand.txt", index)[0][0][:2] == prompt
+
+
+def test_comment_lines_above_the_first_key_give_no_name_and_no_log_line(pack, prompts, caplog):
+    (prompts / "unit" / "memo.txt").write_text("// 1\n# name:folder\npositive:a cat\n---\n// 2\nname:dog\npositive:a dog\n", encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        loaded, _, _ = pack.prompt_support.LoadPromptsFromFile.doit("unit/memo.txt", load_cap=0, start_index=0)
+    assert loaded == [("a cat", "", "unit/memo.txt"), ("a dog", "", "dog")]
+    assert caplog.messages == []
+
+
+@pytest.mark.parametrize("block", ["# positive:a cat\n# negative:dark", "cats\npositive:a cat\nnegative:dark"], ids=["# in front of every line", "a line without # or // above the first key"])
+def test_a_block_that_is_not_in_the_prompt_form_is_skipped_with_a_log_line_that_names_the_file(pack, prompts, caplog, block):
+    (prompts / "unit" / "skip.txt").write_text(block + "\n---\npositive:a dog\nnegative:noisy\n", encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        loaded, count, _ = pack.prompt_support.LoadPromptsFromFile.doit("unit/skip.txt", load_cap=0, start_index=0)
+    assert (loaded, count) == ([("a dog", "noisy", "unit/skip.txt")], 1)
+    assert len(caplog.messages) == 1 and "unit/skip.txt" in caplog.messages[0]
 
 
 def test_the_prompt_loaders_say_which_file_holds_no_prompt(pack, prompts):

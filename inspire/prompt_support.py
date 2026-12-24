@@ -46,8 +46,8 @@ except Exception as e:  # noqa: F841
     logging.error("[Inspire Pack] Failed to load 'prompt-builder.yaml'\nNOTE: Only files with UTF-8 encoding are supported.")
 
 
-prompt_pattern = re.compile(r"^(?:(?:positive:(?P<positive>.*?)|negative:(?P<negative>.*?)|name:(?P<name>.*?))\n*)+$", re.DOTALL | re.IGNORECASE)
-prompt_format = "Write a prompt as `positive:<text>`, `negative:<text>` and `name:<text>`, separate prompts with a line of `---`, and save the file as UTF-8."
+prompt_pattern = re.compile(r"^(?:(?:#|//)[^\n]*\n\s*)*(?:(?:positive:(?P<positive>.*?)|negative:(?P<negative>.*?)|name:(?P<name>.*?))\n*)+$", re.DOTALL | re.IGNORECASE)
+prompt_format = "Write a prompt as `positive:<text>`, `negative:<text>` and `name:<text>`, separate prompts with a line of `---`, and save the file as UTF-8. Above its first key a prompt may have comment lines, which start with `#` or `//`."
 
 
 def parse_prompt(text, default_name):
