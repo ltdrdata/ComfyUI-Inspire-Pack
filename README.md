@@ -36,11 +36,12 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
   * `OpenPose Preprocessor Provider (SEGS)`: OpenPose preprocessor is applied for the purpose of using OpenPose ControlNet in SEGS.
       * You need to install [ControlNet Auxiliary Preprocessors](https://github.com/Fannovel16/comfyui_controlnet_aux) to use this.
   * `Canny Preprocessor Provider (SEGS)`: Canny preprocessor is applied for the purpose of using Canny ControlNet in SEGS.
-  * `DW Preprocessor Provider (SEGS)`, `MiDaS Depth Map Preprocessor Provider (SEGS)`, `LeReS Depth Map Preprocessor Provider (SEGS)`, 
+  * `DW Preprocessor Provider (SEGS)`, `MiDaS Depth Map Preprocessor Provider (SEGS)`, `LeReS Depth Map Preprocessor Provider (SEGS)`, `Zoe Depth Map Preprocessor Provider (SEGS)`,
     `MediaPipe FaceMesh Preprocessor Provider (SEGS)`, `HED Preprocessor Provider (SEGS)`, `Fake Scribble Preprocessor (SEGS)`, 
     `AnimeLineArt Preprocessor Provider (SEGS)`, `Manga2Anime LineArt Preprocessor Provider (SEGS)`, `LineArt Preprocessor Provider (SEGS)`,
     `Color Preprocessor Provider (SEGS)`, `Inpaint Preprocessor Provider (SEGS)`, `Tile Preprocessor Provider (SEGS)`, `MeshGraphormer Depth Map Preprocessor Provider (SEGS)`,
     `NormalMap Preprocessor Provider (SEGS)`, `DepthAnything Preprocessor Provider (SEGS)` (supports both V1 and V2 models)  
+      * `Zoe Depth Map Preprocessor Provider (SEGS)`: on its first run, ControlNet Auxiliary Preprocessors downloads the model `Intel/zoedepth-nyu-kitti` (1.4 GB) from Hugging Face.
   * `MediaPipeFaceMeshDetectorProvider`: This node provides `BBOX_DETECTOR` and `SEGM_DETECTOR` that can be used in Impact Pack's Detector using the `MediaPipe-FaceMesh Preprocessor` of ControlNet Auxiliary Preprocessors.
     * A `detailer_hook` linked to the Detector node changes the crop regions and the SEGS as it does for the detectors of the Impact Pack. This needs Impact Pack V9.4 or later.
 

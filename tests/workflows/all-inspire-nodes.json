@@ -1,7 +1,7 @@
 {
   "id": "bfd6c846-4715-4f57-9cdf-d78afc1b4274",
   "revision": 0,
-  "last_node_id": 117,
+  "last_node_id": 118,
   "last_link_id": 0,
   "nodes": [
     {
@@ -192,7 +192,7 @@
       ],
       "size": [
         400,
-        324
+        344
       ],
       "flags": {},
       "order": 3,
@@ -206,6 +206,12 @@
         {
           "name": "clip",
           "type": "CLIP",
+          "link": null
+        },
+        {
+          "name": "prev_lbw_model",
+          "shape": 7,
+          "type": "LBW_MODEL",
           "link": null
         }
       ],
@@ -350,7 +356,14 @@
       "flags": {},
       "order": 6,
       "mode": 0,
-      "inputs": [],
+      "inputs": [
+        {
+          "name": "prev_lbw_model",
+          "shape": 7,
+          "type": "LBW_MODEL",
+          "link": null
+        }
+      ],
       "outputs": [
         {
           "name": "LBW_MODEL",
@@ -5684,6 +5697,32 @@
         "strength_model": 1,
         "strength_clip": 1
       }
+    },
+    {
+      "id": 118,
+      "type": "Zoe_DepthMap_Preprocessor_Provider_for_SEGS //Inspire",
+      "pos": [
+        4593.708935546879,
+        14230.000000000002
+      ],
+      "size": [
+        344.878515625,
+        26
+      ],
+      "flags": {},
+      "order": 117,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "SEGS_PREPROCESSOR",
+          "type": "SEGS_PREPROCESSOR",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "Zoe_DepthMap_Preprocessor_Provider_for_SEGS //Inspire"
+      }
     }
   ],
   "links": [],
@@ -5693,8 +5732,8 @@
     "ds": {
       "scale": 1,
       "offset": [
-        -3451.5495605468786,
-        -13980.000000000002
+        -4316.148193359379,
+        -14040.000000000002
       ]
     },
     "frontendVersion": "1.59.15"

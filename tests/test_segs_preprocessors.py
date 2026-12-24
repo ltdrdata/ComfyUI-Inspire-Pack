@@ -15,6 +15,7 @@ AUX_NODES = {
     "Metric3D-NormalMapPreprocessor": lambda image, backbone="vit-small", fx=1000, fy=1000, resolution=512: None,
     "DepthAnythingPreprocessor": lambda image, ckpt_name="depth_anything_vitl14.pth", resolution=512: None,
     "DepthAnythingV2Preprocessor": lambda image, ckpt_name="depth_anything_v2_vitl.pth", resolution=512: None,
+    "Zoe-DepthMapPreprocessor": lambda image, resolution=512: None,
 }
 V1_FILES = ["depth_anything_vitl14.pth", "depth_anything_vitb14.pth", "depth_anything_vits14.pth"]
 V2_FILES = ["depth_anything_v2_vitl.pth", "depth_anything_v2_vitb.pth", "depth_anything_v2_vits.pth"]
@@ -43,6 +44,10 @@ def aux(monkeypatch):
 
 def picture():
     return torch.rand(1, 100, 150, 3)
+
+
+def seg_mask():
+    return torch.ones(1, 100, 150)
 
 
 @pytest.mark.parametrize("model_type,node,arguments", [
@@ -101,12 +106,22 @@ def test_depth_anything_on_auto_warns_about_a_file_whose_name_tells_no_version_a
     assert aux == [("DepthAnythingV2Preprocessor", {"ckpt_name": "renamed.pth", "resolution": 128})]
 
 
+def test_zoe_is_offered_by_its_name_and_runs_the_zoe_node_at_the_short_side_rounded_up_to_a_multiple_of_64(pack, run, aux):
+    key = "Zoe_DepthMap_Preprocessor_Provider_for_SEGS //Inspire"
+    assert pack.display_names[key] == "Zoe Depth Map Preprocessor Provider (SEGS)"
+    [[preprocessor]] = run(pack.mappings[key])
+    # the Impact Pack passes the crop and the mask of the SEG
+    assert preprocessor.apply(picture(), seg_mask()) is OUTPUT
+    assert aux == [("Zoe-DepthMapPreprocessor", {"resolution": 128})]
+
+
 @pytest.mark.parametrize("provider,inputs", [
     ("NormalMap_Preprocessor_Provider_for_SEGS", {"model_type": ["DSINE"]}),
     ("NormalMap_Preprocessor_Provider_for_SEGS", {"model_type": ["BAE"]}),
     ("NormalMap_Preprocessor_Provider_for_SEGS", {"model_type": ["Metric3D"]}),
     ("DepthAnything_Preprocessor_Provider_for_SEGS", {"version": ["auto"], "ckpt_name": ["depth_anything_vitl14.pth"]}),
     ("DepthAnything_Preprocessor_Provider_for_SEGS", {"version": ["auto"], "ckpt_name": ["depth_anything_v2_vitl.pth"]}),
+    ("Zoe_DepthMap_Preprocessor_Provider_for_SEGS", {}),
 ])
 def test_without_controlnet_aux_the_preprocessor_asks_to_install_it_and_stops(pack, run, monkeypatch, provider, inputs):
     import nodes
@@ -114,9 +129,9 @@ def test_without_controlnet_aux_the_preprocessor_asks_to_install_it_and_stops(pa
         monkeypatch.delitem(nodes.NODE_CLASS_MAPPINGS, name, raising=False)
     asked = []
     monkeypatch.setattr(pack.utils, "try_install_custom_node", lambda url, msg: asked.append(url))
-    [[preprocessor]] = run(getattr(pack.segs_support, provider), **inputs)
+    [[preprocessor]] = run(pack.mappings[provider + " //Inspire"], **inputs)
     with pytest.raises(Exception, match="ControlNet Auxiliary Preprocessors"):
-        preprocessor.apply(picture())
+        preprocessor.apply(picture(), seg_mask())
     assert asked == [AUX_URL]
 
 
