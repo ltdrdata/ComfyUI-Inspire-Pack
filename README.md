@@ -52,6 +52,11 @@ This repository offers various extension nodes for ComfyUI. Nodes here have diff
   * `KSamplerAdvanced (Inspire)`: Inspire Pack version of `KSampler (Advanced)`.
   * `RandomNoise (inspire)`: Inspire Pack version of `RandomNoise`.
   * Common Parameters
+    * `noise_mode` of the `KSampler` nodes determines where the initial noise is generated and which noise ancestral and other stochastic samplers add in each step:
+      * `GPU(=A1111)`, `CPU(=A1111)`: The noise of each step continues the random sequence of the initial noise, as A1111 does with an `Eta noise seed delta` of 0. Choose `CPU(=A1111)` if the random number generator source of A1111 is `CPU`. To match every image of a batch, set `batch_seed_mode` to `incremental`. The `Progress` nodes have no `batch_seed_mode` and use `comfy`: they match A1111 for a single image, not for a batch. The SDE samplers of DPM++, such as `dpmpp_2m_sde`, keep the noise of ComfyUI for `seed`.
+      * `CPU`: The noise of each step is the one of ComfyUI for `seed`.
+      * `GPU+internal_seed`, `CPU+internal_seed`: The noise of each step is the one of ComfyUI for `internal_seed`.
+      * NOTE: Up to V1.27, `GPU(=A1111)` added the initial noise again in the first step, which could leave a stain on flat areas. Images made with it and a sampler that adds noise in each step, such as `euler_ancestral`, are different in later versions. To get the earlier images, choose `GPU+internal_seed` and set `internal_seed` to the value of `seed` (`noise_seed`); in the `Progress` nodes, which have no `internal_seed`, `GPU+internal_seed` alone does it.
     * `batch_seed_mode` determines how seeds are applied to batch latents:
       * `comfy`: This method applies the noise to batch latents all at once. This is advantageous to prevent duplicate images from being generated due to seed duplication when creating images.
       * `incremental`: Similar to the A1111 case, this method incrementally increases the seed and applies noise sequentially for each batch. This approach is beneficial for straightforward reproduction using only the seed.

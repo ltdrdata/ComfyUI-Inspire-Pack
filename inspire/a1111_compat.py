@@ -3,13 +3,20 @@ import comfy.patcher_extension
 import torch
 from .libs import utils
 from einops import rearrange
+import inspect
+import itertools
 import random
 import math
 from .libs import common
 import logging
 
 
-supported_noise_modes = ["GPU(=A1111)", "CPU", "GPU+internal_seed", "CPU+internal_seed"]
+supported_noise_modes = ["GPU(=A1111)", "CPU", "GPU+internal_seed", "CPU+internal_seed", "CPU(=A1111)"]
+
+# A1111 draws the step noise of these from a Brownian tree too.
+BROWNIAN_TREE_SAMPLERS = ["dpmpp_sde", "dpmpp_sde_gpu", "dpmpp_2m_sde", "dpmpp_2m_sde_gpu", "dpmpp_2m_sde_heun", "dpmpp_2m_sde_heun_gpu", "dpmpp_3m_sde", "dpmpp_3m_sde_gpu"]
+
+NOISE_DRAWS_PER_STEP = {"exp_heun_2_x0_sde": 2, "seeds_2": 2, "seeds_3": 3}
 
 
 class Inspire_RandomNoise:
@@ -62,6 +69,19 @@ class RandomNoise:
         return (Inspire_RandomNoise(noise_seed, noise_mode, batch_seed_mode, variation_seed, variation_strength, variation_method=variation_method, internal_seed=internal_seed),)
 
 
+def set_step_noise(model, draws):
+    def set_noise_sampler(executor, *args, **kwargs):
+        sampler = executor.class_obj
+        noise = args[4]
+        if "noise_sampler" in inspect.signature(sampler.sampler_function).parameters:
+            sampler.extra_options = {**sampler.extra_options, "noise_sampler": lambda sigma, sigma_next: next(draws).to(noise)}
+        return executor(*args, **kwargs)
+
+    model = model.clone()
+    model.add_wrapper(comfy.patcher_extension.WrappersMP.SAMPLER_SAMPLE, set_noise_sampler)
+    return model
+
+
 def inspire_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent, denoise=1.0,
                      noise_mode="CPU", disable_noise=False, start_step=None, last_step=None, force_full_denoise=False,
                      incremental_seed_mode="comfy", variation_seed=None, variation_strength=None, noise=None, callback=None, variation_method="linear",
@@ -78,12 +98,13 @@ def inspire_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive,
         logging.info("[Inspire Pack] inspire_ksampler: The type of latent input for noise generation does not match the model's latent type. When using the SD3 model, you must use the SD3 Empty Latent.")
         raise Exception("The type of latent input for noise generation does not match the model's latent type. When using the SD3 model, you must use the SD3 Empty Latent.")
 
+    batch_inds = latent["batch_index"] if "batch_index" in latent else None
+
     if noise is None:
         if disable_noise:
             torch.manual_seed(seed)
             noise = torch.zeros(latent_image.size(), dtype=latent_image.dtype, layout=latent_image.layout, device=noise_device)
         else:
-            batch_inds = latent["batch_index"] if "batch_index" in latent else None
             noise = utils.prepare_noise(latent_image, seed, batch_inds, noise_device, incremental_seed_mode,
                                         variation_seed=variation_seed, variation_strength=variation_strength, variation_method=variation_method)
 
@@ -100,6 +121,15 @@ def inspire_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive,
 
     if 'internal_seed' in noise_mode:
         seed = internal_seed
+
+    if 'A1111' in noise_mode and sampler_name not in BROWNIAN_TREE_SAMPLERS:
+        steps_sampled_before = start_step if disable_noise else 0
+        draws_used = 1 + steps_sampled_before * NOISE_DRAWS_PER_STEP.get(sampler_name, 1)
+        sampled_batch = torch.broadcast_tensors(latent_image, noise)[0]
+        if batch_inds is not None and len(batch_inds) != len(sampled_batch):
+            batch_inds = None
+        draws = utils.noise_draws(sampled_batch, seed, batch_inds, noise_device, incremental_seed_mode, lambda device, seed: torch.Generator(device).manual_seed(seed))
+        model = set_step_noise(model, itertools.islice(draws, draws_used, None))
 
     try:
         samples = common.impact_sampling(
@@ -142,7 +172,7 @@ class KSampler_inspire:
                     {
                         "variation_method": (["linear", "slerp"],),
                         "scheduler_func_opt": ("SCHEDULER_FUNC",),
-                        "internal_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "This is the seed used for generating noise in intermediate steps when using ancestral and SDE-based samplers.\nNOTE: If `noise_mode` is in GPU mode and `internal_seed` is the same as `seed`, the generated image may be distorted."}),
+                        "internal_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "This is the seed used for generating noise in intermediate steps when using ancestral and SDE-based samplers.\nNOTE: It is used only when `noise_mode` is `GPU+internal_seed` or `CPU+internal_seed`. If it is the same as `seed` with `GPU+internal_seed`, the generated image may be distorted."}),
                     }
                 }
 
@@ -187,7 +217,7 @@ class KSamplerAdvanced_inspire:
                         "variation_method": (["linear", "slerp"],),
                         "noise_opt": ("NOISE_IMAGE",),
                         "scheduler_func_opt": ("SCHEDULER_FUNC",),
-                        "internal_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "This is the seed used for generating noise in intermediate steps when using ancestral and SDE-based samplers.\nNOTE: If `noise_mode` is in GPU mode and `internal_seed` is the same as `seed`, the generated image may be distorted."}),
+                        "internal_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "This is the seed used for generating noise in intermediate steps when using ancestral and SDE-based samplers.\nNOTE: It is used only when `noise_mode` is `GPU+internal_seed` or `CPU+internal_seed`. If it is the same as `seed` with `GPU+internal_seed`, the generated image may be distorted."}),
                     }
                 }
 
@@ -239,7 +269,7 @@ class KSampler_inspire_pipe:
                 "optional":
                     {
                         "scheduler_func_opt": ("SCHEDULER_FUNC",),
-                        "internal_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "This is the seed used for generating noise in intermediate steps when using ancestral and SDE-based samplers.\nNOTE: If `noise_mode` is in GPU mode and `internal_seed` is the same as `seed`, the generated image may be distorted."}),
+                        "internal_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "This is the seed used for generating noise in intermediate steps when using ancestral and SDE-based samplers.\nNOTE: It is used only when `noise_mode` is `GPU+internal_seed` or `CPU+internal_seed`. If it is the same as `seed` with `GPU+internal_seed`, the generated image may be distorted."}),
                     }
                 }
 
@@ -280,7 +310,7 @@ class KSamplerAdvanced_inspire_pipe:
                     {
                         "noise_opt": ("NOISE_IMAGE",),
                         "scheduler_func_opt": ("SCHEDULER_FUNC",),
-                        "internal_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "This is the seed used for generating noise in intermediate steps when using ancestral and SDE-based samplers.\nNOTE: If `noise_mode` is in GPU mode and `internal_seed` is the same as `seed`, the generated image may be distorted."}),
+                        "internal_seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff, "tooltip": "This is the seed used for generating noise in intermediate steps when using ancestral and SDE-based samplers.\nNOTE: It is used only when `noise_mode` is `GPU+internal_seed` or `CPU+internal_seed`. If it is the same as `seed` with `GPU+internal_seed`, the generated image may be distorted."}),
                     }
                 }
 
