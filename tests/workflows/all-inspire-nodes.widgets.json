@@ -2530,6 +2530,11 @@
           "value": 1
         }
       ]
+    },
+    {
+      "id": "118",
+      "type": "Zoe_DepthMap_Preprocessor_Provider_for_SEGS //Inspire",
+      "widgets": []
     }
   ]
 }
