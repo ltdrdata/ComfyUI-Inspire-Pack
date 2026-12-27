@@ -1,15 +1,19 @@
 import copy
+import math
 import traceback
 
 import comfy
+import comfy.hooks
 import comfy.utils
 import nodes
 import torch
 import re
 import webcolors
+from server import PromptServer
 
 from . import prompt_support
 from .libs import utils, common
+from .lora_block_weight import CreateHookLBW, with_lbw
 
 import logging
 
@@ -469,15 +473,19 @@ class ApplyRegionalIPAdapters:
 
 
 class RegionalAdapter:
-    """A REGIONAL_ADAPTER entry: `apply_model(model) -> model`, `apply_conditioning(positive) -> positive`
-    that adds to the prompt itself, and `region_conditioning(positive, negative) -> (positive, negative)` that gives the region
-    its own copies of the prompt, the positive one limited to `mask`. Each part may be None.
-    Without a mask the entry covers the whole picture."""
-    def __init__(self, mask, apply_model=None, apply_conditioning=None, region_conditioning=None):
+    """A REGIONAL_ADAPTER entry for the region of `mask`, or for the whole picture without one. Each part may be None.
+    `apply_model(model, mask) -> model` applies the adapter in `mask`, or over the whole picture with None. For an entry with a mask, `adapter_scope` region uses only the `transformer_options` and wrappers that it adds.
+    `apply_conditioning(prompt) -> prompt` adds to the prompt itself.
+    `region_conditioning(positive, negative) -> (positive, negative)` gives the region its own copies of both.
+    `region_hooks(model) -> HOOKS` changes `model` in the model calls of the region only.
+    `region_prompt` is the CONDITIONING that the region has in place of `positive`."""
+    def __init__(self, mask, apply_model=None, apply_conditioning=None, region_conditioning=None, region_hooks=None, region_prompt=None):
         self.mask = mask
         self.apply_model = apply_model
         self.apply_conditioning = apply_conditioning
         self.region_conditioning = region_conditioning
+        self.region_hooks = region_hooks
+        self.region_prompt = region_prompt
 
 
 # The pipe type of each kind of adapter: IPAdapter Model Helper gives IPADAPTER_PIPE, the helper of each other kind the pipe of its
@@ -509,10 +517,10 @@ class IPAdapterPipe(tuple):
         if self.embeds is None:
             require_image("IPAdapter Plus", image)
         ipadapter, _, clip_vision, insightface, lora_loader = self
-        cond = IPAdapterConditioning(mask, weight, self.weight_type, image=image, neg_image=self.neg_image, embeds=self.embeds, start_at=start_at, end_at=end_at,
-                                     combine_embeds=self.combine_embeds, weight_v2=self.weight_v2, neg_embeds=self.neg_embeds)
 
-        def apply_model(model):
+        def apply_model(model, mask):
+            cond = IPAdapterConditioning(mask, weight, self.weight_type, image=image, neg_image=self.neg_image, embeds=self.embeds, start_at=start_at, end_at=end_at,
+                                         combine_embeds=self.combine_embeds, weight_v2=self.weight_v2, neg_embeds=self.neg_embeds)
             return cond.doit((ipadapter, model, clip_vision, insightface, lora_loader))
 
         return RegionalAdapter(mask, apply_model=apply_model)
@@ -628,13 +636,236 @@ class RegionalAdapterColorMaskNode:
         return adapter_entry(adapter_pipe, image, mask, weight, start_at, end_at), mask
 
 
-def uncovered_area(masks):
-    # the sampler stretches every mask to the latent, so masks of other sizes are stretched to one size here
+def patches_on_top(model_with_loras, model):
+    return {key: patches[len(model.patches.get(key, [])):] for key, patches in model_with_loras.patches.items()}
+
+
+def hooks_of_patches(patches):
+    # a WeightHook has one strength and one patch for each key, so the patches of a key go into hooks one after the other
+    weights = {}
+    for key, key_patches in patches.items():
+        for place, (strength, patch, _, offset, function) in enumerate(key_patches):
+            if strength != 0:  # a hook costs the region a model call per step, also at strength 0
+                target = key if offset is None and function is None else (key, offset, function)
+                weights.setdefault((place, strength), {})[target] = patch
+
+    hooks = comfy.hooks.HookGroup()
+    for place, strength in sorted(weights):
+        hook = comfy.hooks.WeightHook(strength_model=strength)
+        hook.weights = weights[place, strength]
+        hook.need_weight_init = False
+        hooks.add(hook)
+    return hooks
+
+
+def with_hooks(prompts, hooks):
+    # the sampler runs a conditioning with an empty HookGroup apart from those without one
+    return comfy.hooks.set_conds_props(prompts, 1.0, "default", hooks=hooks or None)
+
+
+def with_adapter(prompts, name, regional_adapter, model):
+    whole, cut = ([[item for item in prompt if ("area" in item[1]) == has_area] for prompt in prompts] for has_area in (False, True))
+    if any(whole):
+        mask_without_its_values = (regional_adapter.mask > 0).to(regional_adapter.mask.dtype)
+        whole = with_hooks(whole, hooks_of_adapter(name, regional_adapter, model, mask_without_its_values))
+    if any(cut):
+        # the sampler cuts the mask of a prompt to its area, while an adapter would stretch its own mask to that area
+        cut = with_hooks(cut, hooks_of_adapter(name, regional_adapter, model, None))
+    return [on_the_whole_picture + on_a_cut for on_the_whole_picture, on_a_cut in zip(whole, cut)]
+
+
+def hooks_of_adapter(name, regional_adapter, model, mask):
+    without_patches = model.clone()
+    without_patches.model_options = {"transformer_options": {}}
+    without_patches.wrappers = {}
+    adapted = regional_adapter.apply_model(without_patches, mask)
+    options = adapted.model_options["transformer_options"]
+
+    replaced = model.model_options["transformer_options"].get("patches_replace", {})
+    if any(blocks.keys() & replaced.get(kind, {}).keys() for kind, blocks in options.get("patches_replace", {}).items()):
+        raise Exception(f"[Inspire Pack] Apply Regional Adapters: {name} cannot run in its region only, because the MODEL already replaces blocks that this adapter replaces, "
+                        "by an adapter from a node before this one or by an entry without a mask, and ComfyUI would use that one alone. "
+                        "Set `adapter_scope` to `model`, or link the other adapter to this node with a mask.")
+
+    hooks = comfy.hooks.HookGroup()
+    hooks.add(comfy.hooks.TransformerOptionsHook({**options, "wrappers": adapted.wrappers}, hook_scope=comfy.hooks.EnumHookScope.HookedOnly))
+    hooks.add(comfy.hooks.AdditionalModelsHook(adapted.model_patches_models()))
+    return hooks
+
+
+class RegionalWildcardEncode:
+    @classmethod
+    def INPUT_TYPES(s):
+        required = prompt_support.WildcardEncodeInspire.INPUT_TYPES()["required"]
+        return {
+            "required": {
+                "model": ("MODEL", {"tooltip": "The MODEL that is also linked to Apply Regional Adapters. The LoRAs of the tags are matched to its weights, and it stays without them."}),
+                "clip": ("CLIP", {"tooltip": "Encodes the prompt of the region, with the LoRAs of the tags on a copy of it."}),
+                "mask": ("MASK",),
+                "wildcard_text": required["wildcard_text"],
+                "populated_text": required["populated_text"],
+                "mode": required["mode"],
+                "Select to add LoRA": required["Select to add LoRA"],
+                "Select to add Wildcard": required["Select to add Wildcard"],
+                "seed": required["seed"],
+            },
+            "hidden": {"unique_id": "UNIQUE_ID"},
+        }
+
+    RETURN_TYPES = ("REGIONAL_ADAPTER", )
+    FUNCTION = "doit"
+
+    CATEGORY = "InspirePack/Regional"
+
+    DESCRIPTION = ("Wildcard Encode for the region of a mask: the region gets its own prompt and the LoRAs of its `<lora:name:strength>` tags. Apply Regional Adapters applies it. "
+                   "The text is the whole prompt of the region. Without tags the region gets a prompt of its own only.")
+
+    @staticmethod
+    def doit(model, clip, mask, populated_text, mode, seed, unique_id, **kwargs):
+        if 'ImpactWildcardEncode' not in nodes.NODE_CLASS_MAPPINGS:
+            utils.try_install_custom_node('https://github.com/ltdrdata/ComfyUI-Impact-Pack',
+                                          "To use 'Regional Wildcard Encode (Inspire)' node, 'Impact Pack' extension is required.")
+            raise Exception("[ERROR] To use 'Regional Wildcard Encode (Inspire)', you need to install 'Impact Pack'")
+
+        processed = []
+        model_with_loras, _, conditioning = nodes.NODE_CLASS_MAPPINGS['ImpactWildcardEncode'].process_with_loras(wildcard_opt=populated_text, model=model, clip=clip, seed=seed, processed=processed)
+
+        if mode == 'populate':
+            PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": unique_id, "widget_name": "populated_text", "type": "text", "data": processed[0]})
+
+        if not model_with_loras.is_clone(model):
+            raise Exception("[Inspire Pack] Regional Wildcard Encode: a LoRA with `LOADER=` in its tag cannot be limited to a region, because that loader gives another model. "
+                            "Remove the tag and load the LoRA on the MODEL for Apply Regional Adapters. It then covers the whole picture.")
+        if model_with_loras.object_patches != model.object_patches:
+            raise Exception("[Inspire Pack] Regional Wildcard Encode: a LoRA of the tags cannot be limited to a region, because its file replaces a part of the model. "
+                            "Remove its tag and load the LoRA on the MODEL for Apply Regional Adapters. It then covers the whole picture.")
+
+        hooks = hooks_of_patches(patches_on_top(model_with_loras, model))
+        return (RegionalAdapter(mask, region_hooks=lambda model: hooks, region_prompt=conditioning), )
+
+
+class RegionalWildcardEncodeColorMask:
+    @classmethod
+    def INPUT_TYPES(s):
+        inputs = RegionalWildcardEncode.INPUT_TYPES()
+        required = inputs["required"]
+        return {
+            "required": {
+                "model": required["model"],
+                "clip": required["clip"],
+                "color_mask": ("IMAGE",),
+                "mask_color": ("STRING", {"multiline": False, "default": "#FFFFFF"}),
+                "wildcard_text": required["wildcard_text"],
+                "populated_text": required["populated_text"],
+                "mode": required["mode"],
+                "Select to add LoRA": required["Select to add LoRA"],
+                "Select to add Wildcard": required["Select to add Wildcard"],
+                "seed": required["seed"],
+            },
+            "hidden": inputs["hidden"],
+        }
+
+    RETURN_TYPES = ("REGIONAL_ADAPTER", "MASK")
+    FUNCTION = "doit"
+
+    CATEGORY = "InspirePack/Regional"
+
+    DESCRIPTION = ("Wildcard Encode for the region of a color in color_mask: the region gets its own prompt and the LoRAs of its `<lora:name:strength>` tags. Apply Regional Adapters applies it. "
+                   "The text is the whole prompt of the region. Without tags the region gets a prompt of its own only.")
+
+    @staticmethod
+    def doit(model, clip, color_mask, mask_color, populated_text, mode, seed, unique_id, **kwargs):
+        mask = color_to_mask(color_mask, mask_color)
+        return RegionalWildcardEncode.doit(model, clip, mask, populated_text, mode, seed, unique_id)[0], mask
+
+
+class RegionalLBW:
+    @classmethod
+    def INPUT_TYPES(s):
+        strengths = CreateHookLBW.INPUT_TYPES()["required"]
+        return {
+            "required": {
+                "lbw_model": ("LBW_MODEL",),
+                "clip": ("CLIP",),
+                "mask": ("MASK",),
+                "strength_model": strengths["strength_model"],
+                "strength_clip": strengths["strength_clip"],
+                "text": ("STRING", {"multiline": True, "dynamicPrompts": True, "tooltip": "The prompt of the region, with the trigger words of its LoRAs."}),
+            }
+        }
+
+    RETURN_TYPES = ("REGIONAL_ADAPTER", )
+    FUNCTION = "doit"
+
+    CATEGORY = "InspirePack/Regional"
+
+    DESCRIPTION = ("Give the region of a mask its own prompt and the LoRAs of an LBW_MODEL with their block weights. Apply Regional Adapters applies it. "
+                   "The LoRAs go on the diffusion model at strength_model and on the text encoder that encodes `text` at strength_clip.")
+
+    @staticmethod
+    def doit(lbw_model, clip, mask, strength_model, strength_clip, text):
+        conditioning = nodes.CLIPTextEncode().encode(with_lbw(clip, lbw_model, 'strength_clip', strength_clip), text)[0]
+
+        def region_hooks(model):
+            return hooks_of_patches(patches_on_top(with_lbw(model, lbw_model, 'strength_model', strength_model), model))
+
+        return (RegionalAdapter(mask, region_hooks=region_hooks, region_prompt=conditioning), )
+
+
+class RegionalLBWColorMask:
+    @classmethod
+    def INPUT_TYPES(s):
+        required = RegionalLBW.INPUT_TYPES()["required"]
+        return {
+            "required": {
+                "lbw_model": required["lbw_model"],
+                "clip": required["clip"],
+                "color_mask": ("IMAGE",),
+                "mask_color": ("STRING", {"multiline": False, "default": "#FFFFFF"}),
+                "strength_model": required["strength_model"],
+                "strength_clip": required["strength_clip"],
+                "text": required["text"],
+            }
+        }
+
+    RETURN_TYPES = ("REGIONAL_ADAPTER", "MASK")
+    FUNCTION = "doit"
+
+    CATEGORY = "InspirePack/Regional"
+
+    DESCRIPTION = ("Give the region of a color in color_mask its own prompt and the LoRAs of an LBW_MODEL with their block weights. Apply Regional Adapters applies it. "
+                   "The LoRAs go on the diffusion model at strength_model and on the text encoder that encodes `text` at strength_clip.")
+
+    @staticmethod
+    def doit(lbw_model, clip, color_mask, mask_color, strength_model, strength_clip, text):
+        mask = color_to_mask(color_mask, mask_color)
+        return RegionalLBW.doit(lbw_model, clip, mask, strength_model, strength_clip, text)[0], mask
+
+
+def at_one_size(masks):
+    # the sampler stretches every mask to the latent and repeats its frames over the batch
     size = max(mask.shape[-2] for mask in masks), max(mask.shape[-1] for mask in masks)
-    rest = torch.ones(size)
-    for mask in masks:
-        rest = rest - torch.nn.functional.interpolate(mask.reshape(-1, 1, *mask.shape[-2:]), size=size, mode="bilinear").squeeze(1)
+    masks = [torch.nn.functional.interpolate(mask.reshape(-1, 1, *mask.shape[-2:]), size=size, mode="bilinear").squeeze(1) for mask in masks]
+    frames = math.lcm(*(mask.shape[0] for mask in masks))
+    return [comfy.utils.repeat_to_batch_size(mask, frames) for mask in masks]
+
+
+def uncovered_area(masks):
+    rest = 1.0
+    for mask in at_one_size(masks):
+        rest = rest - mask
     return torch.clamp(rest, 0.0, 1.0)
+
+
+def limited_to(mask, prompt):
+    limited = []
+    for cond, values in prompt:
+        own, new = at_one_size([values.get("mask", torch.ones(1, 1)).to(mask.device), mask])
+        inside = own * new
+        if inside.any():
+            # an adapter and a ControlNet stretch their mask and picture to what a model call sees, so the call is not cut to the bounds of the mask
+            limited.append([cond, values | {"mask": inside, "set_area_to_bounds": False}])
+    return limited
 
 
 class ApplyRegionalAdapters:
@@ -647,6 +878,12 @@ class ApplyRegionalAdapters:
                     "positive": ("CONDITIONING",),
                     "negative": ("CONDITIONING",),
                     "regional_adapter1": ("REGIONAL_ADAPTER", ),
+                    "adapter_scope": (["model", "region"], {"default": "model", "tooltip":
+                                      "model: an adapter with a mask runs in the model calls of all regions, and its mask limits where it adds its reference. "
+                                      "region: it adds its reference in the area of its mask too, but runs in the model calls of its own region only. "
+                                      "This needs `positive` and `negative` linked, and each such region takes a model call of its own per step. "
+                                      "An adapter that a node after this one puts on the same blocks of the MODEL takes its place, without an error. "
+                                      "An adapter without a mask is on the MODEL with either value."}),
                     },
                 }
 
@@ -657,36 +894,59 @@ class ApplyRegionalAdapters:
     CATEGORY = "InspirePack/Regional"
 
     @staticmethod
-    def doit(model, positive=None, negative=None, **kwargs):
+    def doit(model, positive=None, negative=None, adapter_scope="model", **kwargs):
+        lora_regions = {name for name, x in kwargs.items() if x.region_hooks is not None}
+        adapter_regions = {name for name, x in kwargs.items() if adapter_scope == "region" and x.apply_model is not None and x.mask is not None}
+        hooked = lora_regions | adapter_regions
+
+        copying = {name: x for name, x in kwargs.items() if x.region_conditioning is not None or name in hooked}
         for name, x in kwargs.items():
-            if x.region_conditioning is not None and (positive is None or negative is None):
-                raise Exception(f"[Inspire Pack] Apply Regional Adapters: {name} needs `positive` and `negative` linked, because it changes the prompt.")
+            if name in copying and (positive is None or negative is None):
+                reason = "it changes the prompt" if x.region_conditioning is not None or x.region_hooks is not None else "with `adapter_scope` region the prompts carry its adapter"
+                raise Exception(f"[Inspire Pack] Apply Regional Adapters: {name} needs `positive` and `negative` linked, because {reason}.")
             if x.apply_conditioning is not None and positive is None:
                 raise Exception(f"[Inspire Pack] Apply Regional Adapters: {name} needs `positive` linked, because it changes the prompt.")
 
-        for regional_adapter in kwargs.values():
-            if regional_adapter.apply_model is not None:
-                model = regional_adapter.apply_model(model)
-            if regional_adapter.apply_conditioning is not None:
-                positive = regional_adapter.apply_conditioning(positive)
+        def with_additions(prompt):
+            for regional_adapter in kwargs.values():
+                if regional_adapter.apply_conditioning is not None:
+                    prompt = regional_adapter.apply_conditioning(prompt)
+            return prompt
 
-        copying = [x for x in kwargs.values() if x.region_conditioning is not None]
+        for name, regional_adapter in kwargs.items():
+            if regional_adapter.apply_model is not None and name not in adapter_regions:
+                model = regional_adapter.apply_model(model, regional_adapter.mask)
+        positive = with_additions(positive)
+
         if not copying:
             return model, positive, negative
 
         positives, negatives = [], []
-        for regional_adapter in copying:
-            region_positive, region_negative = regional_adapter.region_conditioning(positive, negative)
+        for name, regional_adapter in copying.items():
+            region_positive = positive if regional_adapter.region_prompt is None else with_additions(regional_adapter.region_prompt)
+            region_negative = negative
+            if regional_adapter.region_conditioning is not None:
+                region_positive, region_negative = regional_adapter.region_conditioning(region_positive, region_negative)
+            if regional_adapter.mask is not None:
+                region_positive = limited_to(regional_adapter.mask, region_positive)
+                # the sampler averages the copies that lie on one place, so a negative copy without a mask would weaken the hooks of a region
+                if hooked:
+                    region_negative = limited_to(regional_adapter.mask, region_negative)
+            if name in lora_regions:
+                region_positive, region_negative = with_hooks([region_positive, region_negative], regional_adapter.region_hooks(model))
+            if name in adapter_regions:
+                region_positive, region_negative = with_adapter([region_positive, region_negative], name, regional_adapter, model)
             positives += region_positive
             negatives += region_negative
 
         # without the plain prompt on the area that no region covers, the whole picture turns grey;
         # a copy without a mask covers the whole picture
-        masks = [x.mask for x in copying]
+        masks = [x.mask for x in copying.values()]
         if all(mask is not None for mask in masks):
             rest = uncovered_area(masks)
-            if rest.any():
-                positives += nodes.ConditioningSetMask().append(positive, rest, "default", 1.0)[0]
+            positives += limited_to(rest, positive)
+            if hooked:
+                negatives += limited_to(rest, negative)
 
         return model, positives, negatives
 
@@ -920,6 +1180,10 @@ NODE_CLASS_MAPPINGS = {
     "ApplyRegionalAdapters //Inspire": ApplyRegionalAdapters,
     "RegionalAdapter //Inspire": RegionalAdapterNode,
     "RegionalAdapterColorMask //Inspire": RegionalAdapterColorMaskNode,
+    "RegionalWildcardEncode //Inspire": RegionalWildcardEncode,
+    "RegionalWildcardEncodeColorMask //Inspire": RegionalWildcardEncodeColorMask,
+    "RegionalLBW //Inspire": RegionalLBW,
+    "RegionalLBWColorMask //Inspire": RegionalLBWColorMask,
     "IPAdapterPipeOptions //Inspire": IPAdapterPipeOptions,
     "RegionalCFG //Inspire": RegionalCFG,
     "ColorMaskToDepthMask //Inspire": ColorMaskToDepthMask,
@@ -942,6 +1206,10 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "ApplyRegionalAdapters //Inspire": "Apply Regional Adapters (Inspire)",
     "RegionalAdapter //Inspire": "Regional Adapter (Inspire)",
     "RegionalAdapterColorMask //Inspire": "Regional Adapter By Color Mask (Inspire)",
+    "RegionalWildcardEncode //Inspire": "Regional Wildcard Encode (Inspire)",
+    "RegionalWildcardEncodeColorMask //Inspire": "Regional Wildcard Encode By Color Mask (Inspire)",
+    "RegionalLBW //Inspire": "Regional LoRA Block Weight (Inspire)",
+    "RegionalLBWColorMask //Inspire": "Regional LoRA Block Weight By Color Mask (Inspire)",
     "IPAdapterPipeOptions //Inspire": "IPAdapter Pipe Options (Inspire)",
     "RegionalCFG //Inspire": "Regional CFG (Inspire)",
     "ColorMaskToDepthMask //Inspire": "Color Mask To Depth Mask (Inspire)",

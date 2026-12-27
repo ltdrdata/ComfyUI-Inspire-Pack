@@ -5,6 +5,8 @@
 - Preserve the mapping between each widget and its serialized `widgets_values`
   entry. Do not rename, reorder, or insert widgets in a way that shifts existing
   saved values to different controls.
+- A widget may be added to an existing node only after all of its existing
+  widgets, and with a default that keeps what a workflow saved without it does.
 - Fix behavior without changing the existing widget layout or names. Review
   incoming merges for the same compatibility requirement.
 - Relevant regression tests must check widget names, order, and saved values
@@ -25,8 +27,11 @@
   same change as the node implementation.
 - Extend the existing workflow through Chrome E2E node search and native Export.
   Do not construct or edit its JSON by hand or create nodes through graph APIs.
-  Preserve existing nodes and snapshot records; append the new node's rendered
+  Preserve existing nodes and recorded pairs; append the new node's rendered
   widget name/value pairs in order, or an empty list when it has no widgets.
+- When an existing node gained widgets after its recorded ones, the recorder
+  appends their name/value pairs to the record of that node. It refuses every
+  other difference.
 - The recorder must verify existing nodes against the unchanged snapshot before
   adding nodes, then verify the complete candidate in both restoration modes
   before replacing either fixture. Run the full catalog E2E after the update.

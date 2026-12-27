@@ -10,47 +10,129 @@ async function applyNode(type, inputs) {
     await openPage({ '/scripts/app.js': { app, ComfyApp: {} }, '/scripts/api.js': { api: makeApi() } }, 'regional.js');
     class NodeType {}
     await app.extensions[0].beforeRegisterNodeDef(NodeType, { name: type }, app);
-    return Object.assign(new NodeType(), {
-        inputs: inputs.map(([name, type]) => ({ name, type, link: null })),
+    const node = Object.assign(new NodeType(), {
+        inputs: inputs.map(([name, type, widget]) => ({ name, type, link: null, widget })),
         addInput(name, type) { this.inputs.push({ name, type, link: null }); },
-        removeInput(index) { this.inputs.splice(Number(index), 1); },
+        removeInput(index) {
+            const [{ link }] = this.inputs.splice(index, 1);
+            if (link !== null)
+                this.onConnectionsChange(1, index, false, { id: link });
+        },
     });
+    node.onNodeCreated?.();
+    return node;
 }
 
-function link(node, index, id) {
+const names = node => node.inputs.map(input => input.name);
+
+function slot(node, name) {
+    const index = names(node).indexOf(name);
+    assert.notEqual(index, -1, `no input ${name} in ${names(node)}`);
+    return index;
+}
+
+async function link(node, name, id) {
+    const index = slot(node, name);
     node.inputs[index].link = id;
     node.onConnectionsChange(1, index, id !== null, { id });
+    await null;
 }
 
-const slots = node => node.inputs.map(input => [input.name, input.link]);
+const slotsAsDrawn = node => [...node.inputs.filter(input => !input.widget), ...node.inputs.filter(input => input.widget)].map(input => [input.name, input.link]);
+const types = node => Object.fromEntries(node.inputs.map(input => [input.name, input.type]));
 
-const adapters = [['model', 'MODEL'], ['positive', 'CONDITIONING'], ['negative', 'CONDITIONING'], ['regional_adapter1', 'REGIONAL_ADAPTER']];
+const inputsOfNewNode = [['model', 'MODEL'], ['positive', 'CONDITIONING'], ['negative', 'CONDITIONING'], ['regional_adapter1', 'REGIONAL_ADAPTER'], ['adapter_scope', 'COMBO', { name: 'adapter_scope' }]];
 
 test('apply regional adapters: each linked entry gets a free input after it, and an unlinked one goes away', async () => {
-    const node = await applyNode('ApplyRegionalAdapters //Inspire', adapters);
-    link(node, 0, 10);
-    link(node, 3, 11);
-    link(node, 4, 12);
-    assert.deepEqual(slots(node), [['model', 10], ['positive', null], ['negative', null], ['regional_adapter1', 11], ['regional_adapter2', 12], ['regional_adapter3', null]]);
-    assert.equal(node.inputs[5].type, 'REGIONAL_ADAPTER');
-    link(node, 3, null);
-    assert.deepEqual(slots(node), [['model', 10], ['positive', null], ['negative', null], ['regional_adapter1', 12], ['regional_adapter2', null]]);
+    const node = await applyNode('ApplyRegionalAdapters //Inspire', inputsOfNewNode);
+    await link(node, 'model', 10);
+    await link(node, 'regional_adapter1', 11);
+    await link(node, 'regional_adapter2', 12);
+    assert.deepEqual(slotsAsDrawn(node), [['model', 10], ['positive', null], ['negative', null],
+                                   ['regional_adapter1', 11], ['regional_adapter2', 12], ['regional_adapter3', null], ['adapter_scope', null]]);
+    assert.deepEqual(types(node), { model: 'MODEL', positive: 'CONDITIONING', negative: 'CONDITIONING', adapter_scope: 'COMBO',
+                                    regional_adapter1: 'REGIONAL_ADAPTER', regional_adapter2: 'REGIONAL_ADAPTER', regional_adapter3: 'REGIONAL_ADAPTER' });
+    await link(node, 'regional_adapter1', null);
+    assert.deepEqual(slotsAsDrawn(node), [['model', 10], ['positive', null], ['negative', null], ['regional_adapter1', 12], ['regional_adapter2', null], ['adapter_scope', null]]);
 });
 
-test('apply regional adapters: unlinking the model or a prompt keeps its input and the entries', async () => {
-    const node = await applyNode('ApplyRegionalAdapters //Inspire', adapters);
-    [10, 20, 21, 11, 12].forEach((id, index) => link(node, index, id));
-    [0, 1, 2].forEach(index => link(node, index, null));
-    assert.deepEqual(slots(node), [['model', null], ['positive', null], ['negative', null], ['regional_adapter1', 11], ['regional_adapter2', 12], ['regional_adapter3', null]]);
+test('apply regional adapters: with its only linked entry unlinked, one free entry stays', async () => {
+    const node = await applyNode('ApplyRegionalAdapters //Inspire', inputsOfNewNode);
+    await link(node, 'regional_adapter1', 11);
+    await link(node, 'regional_adapter1', null);
+    assert.deepEqual(slotsAsDrawn(node), [['model', null], ['positive', null], ['negative', null], ['regional_adapter1', null], ['adapter_scope', null]]);
+});
+
+test('apply regional adapters: with its first entry unlinked, the inputs are in the order that a load gives them', async () => {
+    const node = await applyNode('ApplyRegionalAdapters //Inspire', inputsOfNewNode);
+    await link(node, 'regional_adapter1', 11);
+    await link(node, 'regional_adapter2', 12);
+    await link(node, 'regional_adapter1', null);
+    assert.deepEqual(names(node), [...names(await applyNode('ApplyRegionalAdapters //Inspire', inputsOfNewNode)), 'regional_adapter2']);
+});
+
+test('apply regional adapters: unlinking the model, a prompt or adapter_scope keeps its input and the entries', async () => {
+    const node = await applyNode('ApplyRegionalAdapters //Inspire', inputsOfNewNode);
+    const others = { model: 10, positive: 20, negative: 21, adapter_scope: 30 };
+    for (const [name, id] of Object.entries({ ...others, regional_adapter1: 11, regional_adapter2: 12 }))
+        await link(node, name, id);
+    const entries = [['regional_adapter1', 11], ['regional_adapter2', 12], ['regional_adapter3', null]];
+    assert.deepEqual(slotsAsDrawn(node), [['model', 10], ['positive', 20], ['negative', 21], ...entries, ['adapter_scope', 30]]);
+    for (const name of Object.keys(others))
+        await link(node, name, null);
+    assert.deepEqual(slotsAsDrawn(node), [['model', null], ['positive', null], ['negative', null], ...entries, ['adapter_scope', null]]);
+});
+
+test('apply regional adapters: a load puts the saved entries after the inputs of a new node and changes none of them', async () => {
+    const node = await applyNode('ApplyRegionalAdapters //Inspire', inputsOfNewNode);
+    node.inputs.push(...['regional_adapter2', 'regional_adapter3'].map(name => ({ name, type: 'REGIONAL_ADAPTER', link: null })));
+    await link(node, 'regional_adapter1', 11);
+    await link(node, 'regional_adapter2', 12);
+    assert.deepEqual(slotsAsDrawn(node), [['model', null], ['positive', null], ['negative', null],
+                                   ['regional_adapter1', 11], ['regional_adapter2', 12], ['regional_adapter3', null], ['adapter_scope', null]]);
+});
+
+// Frontends up to 1.52 report the old link gone before they make the new one. Later ones make the new one first, and it is lost when its input goes away.
+async function dropOnLinked(node, name, id, newLinkFirst) {
+    const index = slot(node, name), input = node.inputs[index], old = input.link;
+    input.link = newLinkFirst ? id : null;
+    node.onConnectionsChange(1, index, false, { id: old });
+    if (!newLinkFirst)
+        node.inputs[index].link = id;
+    if (!newLinkFirst || node.inputs.includes(input))
+        node.onConnectionsChange(1, index, true, { id });
+    await null;
+}
+
+for (const newLinkFirst of [true, false]) {
+    for (const [count, entry] of [[1, 1], [3, 1], [3, 2], [3, 3]]) {
+        test(`apply regional adapters: a link dropped on entry ${entry} of ${count} replaces the link of that entry only, the new link made ${newLinkFirst ? 'before' : 'after'} the old one is reported gone`, async () => {
+            const node = await applyNode('ApplyRegionalAdapters //Inspire', inputsOfNewNode);
+            const ids = [11, 12, 13].slice(0, count);
+            for (const [i, id] of ids.entries())
+                await link(node, `regional_adapter${i + 1}`, id);
+            await dropOnLinked(node, `regional_adapter${entry}`, 20, newLinkFirst);
+            assert.deepEqual(slotsAsDrawn(node), [['model', null], ['positive', null], ['negative', null],
+                                           ...[...ids.with(entry - 1, 20), null].map((id, i) => [`regional_adapter${i + 1}`, id]), ['adapter_scope', null]]);
+        });
+    }
+}
+
+test('ApplyRegionalIPAdapters //Inspire: a link dropped on a linked entry replaces the link of that entry only', async () => {
+    const node = await applyNode('ApplyRegionalIPAdapters //Inspire', [['ipadapter_pipe', 'IPADAPTER_PIPE'], ['regional_ipadapter1', 'REGIONAL_IPADAPTER']]);
+    await link(node, 'regional_ipadapter1', 11);
+    await link(node, 'regional_ipadapter2', 12);
+    await dropOnLinked(node, 'regional_ipadapter1', 20, true);
+    assert.deepEqual(slotsAsDrawn(node), [['ipadapter_pipe', null], ['regional_ipadapter1', 20], ['regional_ipadapter2', 12], ['regional_ipadapter3', null]]);
 });
 
 test('ApplyRegionalIPAdapters //Inspire: unlinking ipadapter_pipe keeps its input and the entries', async () => {
     const node = await applyNode('ApplyRegionalIPAdapters //Inspire', [['ipadapter_pipe', 'IPADAPTER_PIPE'], ['regional_ipadapter1', 'REGIONAL_IPADAPTER']]);
-    link(node, 0, 10);
-    link(node, 1, 11);
-    link(node, 2, 12);
-    link(node, 0, null);
-    assert.deepEqual(slots(node), [['ipadapter_pipe', null], ['regional_ipadapter1', 11], ['regional_ipadapter2', 12], ['regional_ipadapter3', null]]);
+    await link(node, 'ipadapter_pipe', 10);
+    await link(node, 'regional_ipadapter1', 11);
+    await link(node, 'regional_ipadapter2', 12);
+    await link(node, 'ipadapter_pipe', null);
+    assert.deepEqual(slotsAsDrawn(node), [['ipadapter_pipe', null], ['regional_ipadapter1', 11], ['regional_ipadapter2', 12], ['regional_ipadapter3', null]]);
 });
 
 // Regional Adapter, IPAdapter Pipe Options and a reroute take the pipe at their first input.

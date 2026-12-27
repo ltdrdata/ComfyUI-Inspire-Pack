@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
-collect_ignore = ["test_e2e_ui.py", "test_e2e_widget_catalog.py", "test_e2e_cache_bridge.py", "test_e2e_load_image.py", "test_e2e_global_seed.py", "test_e2e_composite_noise.py"]
+collect_ignore = ["test_e2e_ui.py", "test_e2e_widget_catalog.py", "test_e2e_cache_bridge.py", "test_e2e_load_image.py", "test_e2e_global_seed.py", "test_e2e_composite_noise.py", "test_e2e_regional_adapters.py"]
 
 # albumentations, which insightface imports, asks pypi.org for its newest version when it is imported
 os.environ["NO_ALBUMENTATIONS_UPDATE"] = "1"
@@ -76,6 +76,9 @@ def imported():
         patch.syspath_prepend(comfy_root)
         from comfy.cli_args import args
         patch.setattr(args, "cpu", True)
+        import comfy.system_memory
+        # ComfyUI splits a model call and drops cached outputs by the free memory, which other programs change between two calls of a test
+        patch.setattr(comfy.system_memory, "virtual_memory_available", lambda: 2 ** 40)
         from aiohttp import web
         import folder_paths
         import server
@@ -143,7 +146,7 @@ def comfyui(pack, monkeypatch):
 def wildcards(pack, monkeypatch):
     impact_root = os.environ.get("INSPIRE_IMPACT_ROOT")
     if not impact_root:
-        pytest.skip("Set INSPIRE_IMPACT_ROOT to an Impact Pack checkout to run the populate cases.")
+        pytest.skip("Set INSPIRE_IMPACT_ROOT to an Impact Pack checkout to run the cases that need its wildcard code.")
     monkeypatch.syspath_prepend(os.path.join(impact_root, "modules"))
     try:
         from impact import wildcards

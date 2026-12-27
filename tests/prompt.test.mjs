@@ -5,6 +5,7 @@ import { makeApi, makeApp, makeNode, openPage } from './page.mjs';
 
 const LORA = 'Select the LoRA to add to the text';
 const WILDCARD = 'Select Wildcard 🟢 Full Cache';
+const WILDCARD_ENCODES = ['WildcardEncode //Inspire', 'RegionalWildcardEncode //Inspire', 'RegionalWildcardEncodeColorMask //Inspire'];
 
 async function page({ impact = true, presets = {} } = {}) {
     const app = makeApp();
@@ -44,23 +45,25 @@ async function pick(node, name, item, value = item) {
 for (const renderer of ['canvas', 'nodes 2.0']) {
     const value = renderer === 'canvas' ? 'label' : undefined;
 
-    test(`wildcard encode: a picked lora is added to the wildcard text (${renderer})`, async () => {
-        const { create } = await page();
-        const node = create('WildcardEncode //Inspire', { wildcard_text: 'a fox' });
-        await pick(node, 'Select to add LoRA', 'style/pixel.safetensors', value);
-        await pick(node, 'Select to add LoRA', 'detail', value);
-        assert.equal(widget(node, 'wildcard_text').value, 'a fox<lora:style/pixel><lora:detail>');
-    });
+    for (const type of WILDCARD_ENCODES) {
+        test(`${type}: a picked lora is added to the wildcard text (${renderer})`, async () => {
+            const { create } = await page();
+            const node = create(type, { wildcard_text: 'a fox' });
+            await pick(node, 'Select to add LoRA', 'style/pixel.safetensors', value);
+            await pick(node, 'Select to add LoRA', 'detail', value);
+            assert.equal(widget(node, 'wildcard_text').value, 'a fox<lora:style/pixel><lora:detail>');
+        });
 
-    test(`wildcard encode: a picked wildcard is added after a comma (${renderer})`, async () => {
-        const { app, create, status } = await page();
-        const node = create('WildcardEncode //Inspire', { wildcard_text: '' });
-        await pick(node, 'Select to add Wildcard', '__animal__', value);
-        await pick(node, 'Select to add Wildcard', '__color__', value);
-        assert.equal(widget(node, 'wildcard_text').value, '__animal__, __color__');
-        assert.equal(status.loads, 2);
-        assert.equal(app.canvas.dirty, 2);
-    });
+        test(`${type}: a picked wildcard is added after a comma (${renderer})`, async () => {
+            const { app, create, status } = await page();
+            const node = create(type, { wildcard_text: '' });
+            await pick(node, 'Select to add Wildcard', '__animal__', value);
+            await pick(node, 'Select to add Wildcard', '__color__', value);
+            assert.equal(widget(node, 'wildcard_text').value, '__animal__, __color__');
+            assert.equal(status.loads, 2);
+            assert.equal(app.canvas.dirty, 2);
+        });
+    }
 
     test(`make basic pipe: picks go to the text that "Add selection to" names (${renderer})`, async () => {
         const { create } = await page();
@@ -75,9 +78,9 @@ for (const renderer of ['canvas', 'nodes 2.0']) {
     });
 }
 
-test('the combos show their label and save it, whatever was picked', async () => {
-    const { create } = await page();
-    for (const type of ['WildcardEncode //Inspire', 'MakeBasicPipe //Inspire']) {
+for (const type of [...WILDCARD_ENCODES, 'MakeBasicPipe //Inspire']) {
+    test(`${type}: the combos show their label and save it, whatever was picked`, async () => {
+        const { create } = await page();
         const node = create(type);
         const lora = widget(node, 'Select to add LoRA');
         const wildcard = widget(node, 'Select to add Wildcard');
@@ -88,8 +91,8 @@ test('the combos show their label and save it, whatever was picked', async () =>
         assert.equal(lora.serializeValue(), LORA);
         assert.equal(wildcard.serializeValue(), 'Select the Wildcard to add to the text');
         assert.deepEqual(wildcard.options.values, [WILDCARD, '__animal__', '__color__']);
-    }
-});
+    });
+}
 
 test('without the Impact Pack the wildcard combo says so', async () => {
     const { create } = await page({ impact: false });
@@ -98,17 +101,23 @@ test('without the Impact Pack the wildcard combo says so', async () => {
     assert.equal(widget(node, 'Select to add Wildcard').value, 'Select the Wildcard to add to the text');
 });
 
-test('the mode decides whether the populated text can be edited, and an old boolean mode reads as populate or fixed', async () => {
+for (const type of WILDCARD_ENCODES)
+    test(`${type}: the mode decides whether the populated text can be edited, and an old boolean mode reads as populate or fixed`, async () => {
+        const { create } = await page();
+        const node = create(type);
+        const mode = widget(node, 'mode');
+        const populated = widget(node, 'populated_text');
+        assert.equal(mode.value, 'populate');
+        assert.equal(populated.inputEl.disabled, true);
+        for (const [given, read, locked] of [[false, 'fixed', false], [true, 'populate', true], ['reproduce', 'reproduce', false], ['populate', 'populate', true]]) {
+            mode.value = given;
+            assert.equal(mode.value, read);
+            assert.equal(populated.inputEl.disabled, locked);
+        }
+    });
+
+test('make basic pipe: the mode decides whether the populated texts can be edited', async () => {
     const { create } = await page();
-    const node = create('WildcardEncode //Inspire');
-    const mode = widget(node, 'mode');
-    const populated = widget(node, 'populated_text');
-    assert.equal(mode.value, 'populate');
-    for (const [given, read, locked] of [[false, 'fixed', false], [true, 'populate', true], ['reproduce', 'reproduce', false], ['populate', 'populate', true]]) {
-        mode.value = given;
-        assert.equal(mode.value, read);
-        assert.equal(populated.inputEl.disabled, locked);
-    }
     const pipe = create('MakeBasicPipe //Inspire');
     widget(pipe, 'wildcard_mode').value = false;
     assert.equal(widget(pipe, 'wildcard_mode').value, 'fixed');

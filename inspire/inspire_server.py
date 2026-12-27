@@ -318,6 +318,14 @@ def populate_during_run(inputs, wildcard_key, populated_key):
     inputs[populated_key] = inputs[wildcard_key]
 
 
+populated_widget_idx = {
+    'WildcardEncode //Inspire': {'populated_text': 3, 'mode': 4},
+    'RegionalWildcardEncode //Inspire': {'populated_text': 1, 'mode': 2},
+    'RegionalWildcardEncodeColorMask //Inspire': {'populated_text': 2, 'mode': 3},
+    'MakeBasicPipe //Inspire': {'wildcard_mode': 7, 'positive_populated_text': 8, 'negative_populated_text': 9},
+}
+
+
 def populate_wildcards(json_data):
     prompt = json_data['prompt']
 
@@ -328,9 +336,8 @@ def populate_wildcards(json_data):
 
         wildcard_process = nodes.NODE_CLASS_MAPPINGS['ImpactWildcardProcessor'].process
         updated_widget_values = {}
-        mbp_updated_widget_values = {}
         for k, v in prompt.items():
-            if 'class_type' in v and v['class_type'] == 'WildcardEncode //Inspire':
+            if 'class_type' in v and 'populated_text' in populated_widget_idx.get(v['class_type'], ()):
                 inputs = v['inputs']
 
                 # legacy adapter
@@ -354,7 +361,7 @@ def populate_wildcards(json_data):
                     inputs['mode'] = 'reproduce'
 
                     server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": k, "widget_name": "populated_text", "type": "text", "data": inputs['populated_text']})
-                    updated_widget_values[k] = inputs['populated_text']
+                    updated_widget_values[k] = {'populated_text': inputs['populated_text'], 'mode': 'reproduce'}
 
                 if inputs['mode'] == 'reproduce':
                     server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": k, "widget_name": "mode", "type": "text", "data": 'populate'})
@@ -376,7 +383,7 @@ def populate_wildcards(json_data):
                         server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": k, "widget_name": f"{side}_populated_text", "type": "text", "data": inputs[f'{side}_populated_text']})
 
                     inputs['wildcard_mode'] = 'reproduce'
-                    mbp_updated_widget_values[k] = inputs['positive_populated_text'], inputs['negative_populated_text']
+                    updated_widget_values[k] = {**{f'{side}_populated_text': inputs[f'{side}_populated_text'] for side in sides}, 'wildcard_mode': 'reproduce'}
 
                 if inputs['wildcard_mode'] == 'reproduce':
                     server.PromptServer.instance.send_sync("inspire-node-feedback", {"node_id": k, "widget_name": "wildcard_mode", "type": "text", "data": 'populate'})
@@ -385,13 +392,8 @@ def populate_wildcards(json_data):
             extra_pnginfo = json_data['extra_data']['extra_pnginfo']
             if 'workflow' in extra_pnginfo and extra_pnginfo['workflow'] is not None and 'nodes' in extra_pnginfo['workflow']:
                 for key, node in workflow_nodes(extra_pnginfo['workflow']):
-                    if key in updated_widget_values:
-                        node['widgets_values'][3] = updated_widget_values[key]
-                        node['widgets_values'][4] = 'reproduce'
-                    if key in mbp_updated_widget_values:
-                        node['widgets_values'][8] = mbp_updated_widget_values[key][0]
-                        node['widgets_values'][9] = mbp_updated_widget_values[key][1]
-                        node['widgets_values'][7] = 'reproduce'
+                    for name, value in updated_widget_values.get(key, {}).items():
+                        save_widget(node, populated_widget_idx[prompt[key]['class_type']][name], name, value)
 
 
 def force_reset_useless_params(json_data):

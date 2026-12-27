@@ -62,7 +62,9 @@ app.registerExtension({
 	name: "Comfy.Inspire.Prompts",
 
 	nodeCreated(node, app) {
-		if(node.comfyClass == "WildcardEncode //Inspire") {
+		if(node.comfyClass == "WildcardEncode //Inspire"
+				|| node.comfyClass == "RegionalWildcardEncode //Inspire"
+				|| node.comfyClass == "RegionalWildcardEncodeColorMask //Inspire") {
 			const wildcard_text_widget_index = node.widgets.findIndex((w) => w.name == 'wildcard_text');
 			const populated_text_widget_index = node.widgets.findIndex((w) => w.name == 'populated_text');
 			const mode_widget_index = node.widgets.findIndex((w) => w.name == 'mode');
@@ -71,7 +73,7 @@ app.registerExtension({
 			const populated_text_widget = node.widgets[populated_text_widget_index];
 
 			// lora selector, wildcard selector
-			let combo_id = 5;
+			const combo_id = node.widgets.findIndex((w) => w.name == 'Select to add LoRA');
 
 			// lora
             // The page also calls a callback when it loads a workflow in API format, and on a pick it hands over the label or the picked item depending on the renderer.

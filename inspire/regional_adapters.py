@@ -169,11 +169,11 @@ class PulidModels:
         require_image("PuLID", image)
         require_face("PuLID", self.face_analysis, image, 256)
         embeds = pulid_embeds(self, image)
+        if embeds is None:
+            logging.warning("[Inspire Pack] Regional Adapter (PuLID): facexlib found no face to align in the reference image; the model is left as it is.")
+            return RegionalAdapter(mask)
 
-        def apply_model(model):
-            if embeds is None:
-                logging.warning("[Inspire Pack] Regional Adapter (PuLID): facexlib found no face to align in the reference image; the model is left as it is.")
-                return model
+        def apply_model(model, mask):
             return apply_pulid_sdxl(model, self.pulid, *embeds, weight, start_at, end_at, self.method, mask_batch(mask))
 
         return RegionalAdapter(mask, apply_model=apply_model)
@@ -213,7 +213,7 @@ class InstantIDModels:
         require_image("InstantID", image)
         require_face("InstantID", self.insightface, image, 128)
 
-        def apply_model(model):
+        def apply_model(model, mask):
             return nodes.NODE_CLASS_MAPPINGS['InstantIDAttentionPatch']().patch_attention(self.instantid, self.insightface, image, own_replace_patches(model), weight, start_at, end_at,
                                                                                         noise=self.noise, mask=mask)[0]
 
@@ -229,8 +229,9 @@ class InstantIDModels:
             if self.image_kps is not None and not kps.any():
                 # no face in the pose picture: it is a keypoints picture already, and Apply InstantID Advanced takes it as it is
                 kps = self.image_kps
+            # with a mask, this node would put it in place of the masks that the prompt already has
             return nodes.NODE_CLASS_MAPPINGS['ApplyInstantIDControlNet']().apply_controlnet(face_embeds, self.control_net, kps, positive, negative,
-                                                                                          self.controlnet_strength, start_at, end_at, mask=mask)
+                                                                                          self.controlnet_strength, start_at, end_at)
 
         return RegionalAdapter(mask, apply_model=apply_model, region_conditioning=region_conditioning)
 
@@ -793,7 +794,7 @@ class PulidFluxModels:
         require_face("PuLID FLUX", self.face_analysis, image, 256)
         embedding = id_embedding(self, image)
 
-        def apply_model(model):
+        def apply_model(model, mask):
             return apply_pulid_flux(model, self, embedding, weight, start_at, end_at, mask)
 
         return RegionalAdapter(mask, apply_model=apply_model)
@@ -1130,7 +1131,7 @@ class IPAdapterFluxModels:
         first_picture("IPAdapter FLUX", image)
         kv, kv_uncond = ip_key_values(self, image, FLUX1_HEADS)
 
-        def apply_model(model):
+        def apply_model(model, mask):
             return apply_ipadapter_flux(model, self, kv, kv_uncond, weight, start_at, end_at, mask)
 
         return RegionalAdapter(mask, apply_model=apply_model)
@@ -1371,7 +1372,7 @@ class IPAdapterSD3Models:
         first_picture("IPAdapter SD3.5", image)
         features = self.clip_vision.encode_image(image[:1], crop=True)["penultimate_hidden_states"]
 
-        def apply_model(model):
+        def apply_model(model, mask):
             return apply_ipadapter_sd3(model, self, features, weight, start_at, end_at, mask)
 
         return RegionalAdapter(mask, apply_model=apply_model)

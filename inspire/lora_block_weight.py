@@ -295,6 +295,22 @@ def lbw_layers(lbw_model):
     return [{**lbw_model, 'strength_model': 1.0, 'strength_clip': 1.0}]
 
 
+def with_lbw(model_or_clip, lbw_model, strength_key, strength):
+    patched = model_or_clip.clone()
+    for layer in lbw_layers(lbw_model):
+        muted_weights = set(layer['muted'])
+
+        by_ratio = {}
+        for k, v in layer['blocks'].items():
+            weights, ratio = v
+            if k not in muted_weights:
+                by_ratio.setdefault(ratio, {})[k] = weights
+
+        for ratio, patches in by_ratio.items():
+            patched.add_patches(patches, strength * layer[strength_key] * ratio)
+    return patched
+
+
 class MakeLBW:
     @classmethod
     def INPUT_TYPES(s):
@@ -771,23 +787,7 @@ class ApplyLBW:
 
     @staticmethod
     def doit(model, clip, strength_model, strength_clip, lbw_model):
-        new_modelpatcher = model.clone()
-        new_clip = clip.clone()
-
-        for layer in lbw_layers(lbw_model):
-            muted_weights = set(layer['muted'])
-
-            by_ratio = {}
-            for k, v in layer['blocks'].items():
-                weights, ratio = v
-                if k not in muted_weights:
-                    by_ratio.setdefault(ratio, {})[k] = weights
-
-            for ratio, patches in by_ratio.items():
-                new_modelpatcher.add_patches(patches, strength_model * layer['strength_model'] * ratio)
-                new_clip.add_patches(patches, strength_clip * layer['strength_clip'] * ratio)
-
-        return new_modelpatcher, new_clip
+        return with_lbw(model, lbw_model, 'strength_model', strength_model), with_lbw(clip, lbw_model, 'strength_clip', strength_clip)
 
 
 class StackLBW:
