@@ -116,53 +116,53 @@ app.registerExtension({
 				break;
 			case 'ApplyRegionalAdapters //Inspire':
 				input_name = "regional_adapter";
-				base_slot = 3;
+				base_slot = 4;
 				break;
 			}
 
-			const onConnectionsChange = nodeType.prototype.onConnectionsChange;
-			nodeType.prototype.onConnectionsChange = function (type, index, connected, link_info) {
-				if(!link_info || type == 2)
-					return;
+			if (nodeData.name === 'ApplyRegionalAdapters //Inspire') {
+				// The page puts the socket of `adapter_scope` after `regional_adapter1`, and a load puts the other entries after that socket.
+				const onNodeCreated = nodeType.prototype.onNodeCreated;
+				nodeType.prototype.onNodeCreated = function () {
+					onNodeCreated?.apply(this, arguments);
+					this.inputs.splice(base_slot - 1, 0, this.inputs.pop());
+				};
+			}
 
-				if(this.inputs[0].type == '*'){
-					const node = app.graph.getNodeById(link_info.origin_id);
-					let origin_type = node.outputs[link_info.origin_slot].type;
-
-					if(origin_type == '*') {
-						this.disconnectInput(link_info.target_slot);
-						return;
-					}
-
-					for(let i in this.inputs) {
-						let input_i = this.inputs[i];
-						if(input_i.name != 'select' && input_i.name != 'sel_mode')
-							input_i.type = origin_type;
-					}
-				}
-
-				if (!connected && index >= base_slot && (this.inputs.length > base_slot+1)) {
-					const stackTrace = new Error().stack;
-
-					if(
-						!stackTrace.includes('LGraphNode.prototype.connect') && // for touch device
-						!stackTrace.includes('LGraphNode.connect') && // for mouse device
-						!stackTrace.includes('loadGraphData')) {
-							this.removeInput(index);
-						}
-				}
-
+			function numberEntriesAndKeepOneFree(node) {
 				let slot_i = 1;
-				for (let i = base_slot; i < this.inputs.length; i++) {
-					let input_i = this.inputs[i];
+				for (let i = base_slot; i < node.inputs.length; i++) {
+					let input_i = node.inputs[i];
 					input_i.name = `${input_name}${slot_i}`
 					slot_i++;
 				}
 
-				let last_slot = this.inputs[this.inputs.length - 1];
+				let last_slot = node.inputs[node.inputs.length - 1];
 				if (last_slot.link != undefined) {
-					this.addInput(`${input_name}${slot_i}`, this.inputs[base_slot].type);
+					node.addInput(`${input_name}${slot_i}`, node.inputs[base_slot].type);
 				}
+			}
+
+			nodeType.prototype.onConnectionsChange = function (type, index, connected, link_info) {
+				if(!link_info || type == 2)
+					return;
+
+				if (connected) {
+					numberEntriesAndKeepOneFree(this);
+					return;
+				}
+
+				// Frontends up to 1.52 report the old link gone before they make the new one when a link is dropped on a linked entry, so the entries are read after the drop.
+				// The page takes no undo step between the two emits, so one Ctrl+Z brings back the link and its entry.
+				app.canvas.emitBeforeChange();
+				queueMicrotask(() => {
+					for (let i = this.inputs.length - 2; i >= base_slot; i--) {
+						if (this.inputs[i].link == undefined)
+							this.removeInput(i);
+					}
+					numberEntriesAndKeepOneFree(this);
+					app.canvas.emitAfterChange();
+				});
 			}
 		}
 	}});

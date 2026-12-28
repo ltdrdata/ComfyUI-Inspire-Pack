@@ -2305,7 +2305,12 @@
     {
       "id": "105",
       "type": "ApplyRegionalAdapters //Inspire",
-      "widgets": []
+      "widgets": [
+        {
+          "name": "adapter_scope",
+          "value": "model"
+        }
+      ]
     },
     {
       "id": "106",
@@ -2535,6 +2540,118 @@
       "id": "118",
       "type": "Zoe_DepthMap_Preprocessor_Provider_for_SEGS //Inspire",
       "widgets": []
+    },
+    {
+      "id": "119",
+      "type": "RegionalWildcardEncode //Inspire",
+      "widgets": [
+        {
+          "name": "wildcard_text",
+          "value": ""
+        },
+        {
+          "name": "populated_text",
+          "value": ""
+        },
+        {
+          "name": "mode",
+          "value": "populate"
+        },
+        {
+          "name": "Select to add LoRA",
+          "value": "Select the LoRA to add to the text"
+        },
+        {
+          "name": "Select to add Wildcard",
+          "value": "Select Wildcard 🟢 Full Cache"
+        },
+        {
+          "name": "seed",
+          "value": 0
+        },
+        {
+          "name": "control_after_generate",
+          "value": "randomize"
+        }
+      ]
+    },
+    {
+      "id": "120",
+      "type": "RegionalWildcardEncodeColorMask //Inspire",
+      "widgets": [
+        {
+          "name": "mask_color",
+          "value": "#FFFFFF"
+        },
+        {
+          "name": "wildcard_text",
+          "value": ""
+        },
+        {
+          "name": "populated_text",
+          "value": ""
+        },
+        {
+          "name": "mode",
+          "value": "populate"
+        },
+        {
+          "name": "Select to add LoRA",
+          "value": "Select the LoRA to add to the text"
+        },
+        {
+          "name": "Select to add Wildcard",
+          "value": "Select Wildcard 🟢 Full Cache"
+        },
+        {
+          "name": "seed",
+          "value": 0
+        },
+        {
+          "name": "control_after_generate",
+          "value": "randomize"
+        }
+      ]
+    },
+    {
+      "id": "121",
+      "type": "RegionalLBW //Inspire",
+      "widgets": [
+        {
+          "name": "strength_model",
+          "value": 1
+        },
+        {
+          "name": "strength_clip",
+          "value": 1
+        },
+        {
+          "name": "text",
+          "value": ""
+        }
+      ]
+    },
+    {
+      "id": "122",
+      "type": "RegionalLBWColorMask //Inspire",
+      "widgets": [
+        {
+          "name": "mask_color",
+          "value": "#FFFFFF"
+        },
+        {
+          "name": "strength_model",
+          "value": 1
+        },
+        {
+          "name": "strength_clip",
+          "value": 1
+        },
+        {
+          "name": "text",
+          "value": ""
+        }
+      ]
     }
   ]
 }

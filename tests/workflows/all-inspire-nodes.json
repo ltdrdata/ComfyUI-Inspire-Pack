@@ -1,7 +1,7 @@
 {
   "id": "bfd6c846-4715-4f57-9cdf-d78afc1b4274",
   "revision": 0,
-  "last_node_id": 118,
+  "last_node_id": 122,
   "last_link_id": 0,
   "nodes": [
     {
@@ -5049,7 +5049,7 @@
       ],
       "size": [
         261.275,
-        86
+        118
       ],
       "flags": {},
       "order": 104,
@@ -5098,6 +5098,12 @@
       ],
       "properties": {
         "Node name for S&R": "ApplyRegionalAdapters //Inspire"
+      },
+      "widgets_values": [
+        "model"
+      ],
+      "widgets_values_named": {
+        "adapter_scope": "model"
       }
     },
     {
@@ -5723,6 +5729,244 @@
       "properties": {
         "Node name for S&R": "Zoe_DepthMap_Preprocessor_Provider_for_SEGS //Inspire"
       }
+    },
+    {
+      "id": 119,
+      "type": "RegionalWildcardEncode //Inspire",
+      "pos": [
+        5393.708923339847,
+        14290.000000000002
+      ],
+      "size": [
+        400,
+        302
+      ],
+      "flags": {},
+      "order": 118,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": null
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "REGIONAL_ADAPTER",
+          "type": "REGIONAL_ADAPTER",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "RegionalWildcardEncode //Inspire"
+      },
+      "widgets_values": [
+        "",
+        "",
+        "populate",
+        "Select the LoRA to add to the text",
+        "Select Wildcard 🟢 Full Cache",
+        0,
+        "randomize"
+      ],
+      "widgets_values_named": {
+        "wildcard_text": "",
+        "populated_text": "",
+        "mode": "populate",
+        "Select to add LoRA": "Select the LoRA to add to the text",
+        "Select to add Wildcard": "Select Wildcard 🟢 Full Cache",
+        "seed": 0,
+        "control_after_generate": "randomize"
+      }
+    },
+    {
+      "id": 120,
+      "type": "RegionalWildcardEncodeColorMask //Inspire",
+      "pos": [
+        6177.768688964848,
+        14290.000000000002
+      ],
+      "size": [
+        431.88046875,
+        326
+      ],
+      "flags": {},
+      "order": 119,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": null
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": null
+        },
+        {
+          "name": "color_mask",
+          "type": "IMAGE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "REGIONAL_ADAPTER",
+          "type": "REGIONAL_ADAPTER",
+          "links": null
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "RegionalWildcardEncodeColorMask //Inspire"
+      },
+      "widgets_values": [
+        "#FFFFFF",
+        "",
+        "",
+        "populate",
+        "Select the LoRA to add to the text",
+        "Select Wildcard 🟢 Full Cache",
+        0,
+        "randomize"
+      ],
+      "widgets_values_named": {
+        "mask_color": "#FFFFFF",
+        "wildcard_text": "",
+        "populated_text": "",
+        "mode": "populate",
+        "Select to add LoRA": "Select the LoRA to add to the text",
+        "Select to add Wildcard": "Select Wildcard 🟢 Full Cache",
+        "seed": 0,
+        "control_after_generate": "randomize"
+      }
+    },
+    {
+      "id": 121,
+      "type": "RegionalLBW //Inspire",
+      "pos": [
+        6993.708923339847,
+        14290.000000000002
+      ],
+      "size": [
+        400,
+        200
+      ],
+      "flags": {},
+      "order": 120,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "lbw_model",
+          "type": "LBW_MODEL",
+          "link": null
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": null
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "REGIONAL_ADAPTER",
+          "type": "REGIONAL_ADAPTER",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "RegionalLBW //Inspire"
+      },
+      "widgets_values": [
+        1,
+        1,
+        ""
+      ],
+      "widgets_values_named": {
+        "strength_model": 1,
+        "strength_clip": 1,
+        "text": ""
+      }
+    },
+    {
+      "id": 122,
+      "type": "RegionalLBWColorMask //Inspire",
+      "pos": [
+        7771.240368652347,
+        14290.000000000002
+      ],
+      "size": [
+        444.937109375,
+        200
+      ],
+      "flags": {},
+      "order": 121,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "lbw_model",
+          "type": "LBW_MODEL",
+          "link": null
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": null
+        },
+        {
+          "name": "color_mask",
+          "type": "IMAGE",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "REGIONAL_ADAPTER",
+          "type": "REGIONAL_ADAPTER",
+          "links": null
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "RegionalLBWColorMask //Inspire"
+      },
+      "widgets_values": [
+        "#FFFFFF",
+        1,
+        1,
+        ""
+      ],
+      "widgets_values_named": {
+        "mask_color": "#FFFFFF",
+        "strength_model": 1,
+        "strength_clip": 1,
+        "text": ""
+      }
     }
   ],
   "links": [],
@@ -5732,8 +5976,8 @@
     "ds": {
       "scale": 1,
       "offset": [
-        -4316.148193359379,
-        -14040.000000000002
+        -7543.708923339847,
+        -14100.000000000002
       ]
     },
     "frontendVersion": "1.59.15"

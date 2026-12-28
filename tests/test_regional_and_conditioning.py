@@ -1,10 +1,15 @@
 import copy
+import itertools
+import math
 import re
 from types import SimpleNamespace
 
 import pytest
 import safetensors.torch
 import torch
+
+from test_lora_block_weight import HOOK_VECTOR, OUTSIDE, SD15_BLOCKS_IN_VECTOR_ORDER, SIZE, assert_same_weights, make_lbw, saved_lora, tiny_models
+from test_prompt_handlers import events
 
 
 def color_image():
@@ -187,7 +192,15 @@ def test_apply_regional_ipadapters_applies_each_entry_with_the_models_of_the_pip
     ]
 
 
-def test_apply_regional_adapters_applies_the_model_parts_in_the_order_of_its_inputs_and_passes_the_prompts_on(pack, comfyui, monkeypatch):
+def test_apply_regional_adapters_has_adapter_scope_after_its_other_inputs_and_at_model_by_default(pack):
+    inputs = pack.mappings["ApplyRegionalAdapters //Inspire"].INPUT_TYPES()
+    assert list(inputs["required"]) == ["model"] and list(inputs["optional"]) == ["positive", "negative", "regional_adapter1", "adapter_scope"]
+    values, options = inputs["optional"]["adapter_scope"]
+    assert values == ["model", "region"] and options["default"] == "model"
+
+
+@pytest.mark.parametrize("scope", [{}, {"adapter_scope": "model"}, {"adapter_scope": "region"}], ids=["a prompt without adapter_scope", "model", "region"])
+def test_apply_regional_adapters_applies_the_model_parts_without_a_mask_in_the_order_of_its_inputs_and_passes_the_prompts_on(pack, comfyui, monkeypatch, scope):
     import nodes
 
     class Model:
@@ -218,7 +231,7 @@ def test_apply_regional_adapters_applies_the_model_parts_in_the_order_of_its_inp
         FUNCTION = "doit"
 
         def doit(self, name):
-            return (pack.regional_nodes.RegionalAdapter(None, apply_model=lambda model: model + (name,)),)
+            return (pack.regional_nodes.RegionalAdapter(None, apply_model=lambda model, mask: model + (name,)),)
 
     monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "UnitModel", Model)
     monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "UnitPrompt", Prompt)
@@ -231,10 +244,11 @@ def test_apply_regional_adapters_applies_the_model_parts_in_the_order_of_its_inp
         "5": {"class_type": "UnitPrompt", "inputs": {"text": "two people in a park"}},
         "6": {"class_type": "UnitPrompt", "inputs": {"text": "blurry"}},
         "7": {"class_type": "ApplyRegionalAdapters //Inspire", "inputs": {"model": ["1", 0], "positive": ["5", 0], "negative": ["6", 0], "regional_adapter1": ["3", 0],
-                                                                          "regional_adapter2": ["2", 0], "regional_adapter3": ["4", 0]}},
+                                                                          "regional_adapter2": ["2", 0], "regional_adapter3": ["4", 0], **scope}},
     }
     for index, key in enumerate(("unit model", "unit positive", "unit negative")):
         prompt[str(8 + index)] = {"class_type": "CacheBackendData //Inspire", "inputs": {"key": key, "tag": "unit", "data": ["7", index]}}
+    assert comfyui.validate(prompt)
     comfyui.execute(prompt, ["8", "9", "10"])
     cached = {key: data for key, (_, (_, data)) in pack.backend_support.cache.items()}
     assert cached == {"unit model": ("base", "face of the right person", "face of the left person", "background"),
@@ -243,8 +257,8 @@ def test_apply_regional_adapters_applies_the_model_parts_in_the_order_of_its_inp
 
 def region(pack, name, mask, changes_prompt=True):
     def region_conditioning(positive, negative):
-        return [[c, d | {"region": name, "mask": mask}] for c, d in positive], [[c, d | {"region": name}] for c, d in negative]
-    return pack.regional_nodes.RegionalAdapter(mask, apply_model=lambda model: model + (name,), region_conditioning=region_conditioning if changes_prompt else None)
+        return tuple([[c, d | {"region": name}] for c, d in prompt] for prompt in (positive, negative))
+    return pack.regional_nodes.RegionalAdapter(mask, apply_model=lambda model, mask: model + (name,), region_conditioning=region_conditioning if changes_prompt else None)
 
 
 def test_apply_regional_adapters_gives_each_region_its_copy_of_the_prompt_and_the_plain_prompt_where_no_such_region_lies(pack):
@@ -275,8 +289,8 @@ def test_apply_regional_adapters_adds_no_plain_prompt_when_the_regions_cover_the
 @pytest.mark.parametrize("positive,negative", [(None, None), ([[torch.ones(1), {}]], None), (None, [[torch.ones(1), {}]])])
 def test_apply_regional_adapters_names_the_entry_that_needs_both_prompts_before_it_applies_anything(pack, positive, negative):
     applied = []
-    model_only = pack.regional_nodes.RegionalAdapter(None, apply_model=applied.append)
-    copying = pack.regional_nodes.RegionalAdapter(columns((0, 8, 1.0)), apply_model=applied.append, region_conditioning=lambda positive, negative: (positive, negative))
+    model_only = pack.regional_nodes.RegionalAdapter(None, apply_model=lambda model, mask: applied.append(model))
+    copying = pack.regional_nodes.RegionalAdapter(columns((0, 8, 1.0)), apply_model=lambda model, mask: applied.append(model), region_conditioning=lambda positive, negative: (positive, negative))
     with pytest.raises(Exception, match="regional_adapter2 needs `positive` and `negative` linked, because it changes the prompt"):
         pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), positive, negative, regional_adapter1=model_only, regional_adapter2=copying)
     assert applied == []
@@ -285,7 +299,7 @@ def test_apply_regional_adapters_names_the_entry_that_needs_both_prompts_before_
 @pytest.mark.parametrize("negative", [None, [[torch.ones(1), {}]]])
 def test_apply_regional_adapters_names_the_entry_that_adds_to_the_prompt_when_positive_is_not_linked(pack, negative):
     applied = []
-    model_only = pack.regional_nodes.RegionalAdapter(None, apply_model=applied.append)
+    model_only = pack.regional_nodes.RegionalAdapter(None, apply_model=lambda model, mask: applied.append(model))
     with pytest.raises(Exception, match="regional_adapter2 needs `positive` linked, because it changes the prompt"):
         pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), None, negative, regional_adapter1=model_only, regional_adapter2=adding(pack, " in a park"))
     assert applied == []
@@ -294,7 +308,7 @@ def test_apply_regional_adapters_names_the_entry_that_adds_to_the_prompt_when_po
 def adding(pack, words):
     def apply_conditioning(positive):
         return [[c, d | {"text": d["text"] + words}] for c, d in positive]
-    return pack.regional_nodes.RegionalAdapter(None, apply_model=lambda model: model + (words,), apply_conditioning=apply_conditioning)
+    return pack.regional_nodes.RegionalAdapter(None, apply_model=lambda model, mask: model + (words,), apply_conditioning=apply_conditioning)
 
 
 def test_apply_regional_adapters_changes_the_prompt_in_the_order_of_its_inputs_before_it_copies_the_prompt_for_the_regions(pack):
@@ -313,6 +327,13 @@ def test_apply_regional_adapters_returns_the_changed_prompt_when_no_entry_copies
     _, positives, negatives = pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), positive, negative, regional_adapter1=adding(pack, " in a park"))
     assert [d["text"] for _, d in positives] == ["a person in a park"]
     assert negatives is negative
+
+
+def test_apply_regional_adapters_leaves_the_negative_prompt_of_each_region_as_its_entry_gives_it_when_no_entry_has_a_lora(pack):
+    _, _, negatives = pack.regional_nodes.ApplyRegionalAdapters.doit(
+        unit_model("base"), [[torch.ones(1), {}]], [[torch.zeros(1), {"text": "blurry"}]], regional_adapter1=region(pack, "left", columns((0, 4, 1.0))),
+        regional_adapter2=region(pack, "right", columns((12, 16, 1.0))))
+    assert [values for _, values in negatives] == [{"text": "blurry", "region": "left"}, {"text": "blurry", "region": "right"}]
 
 
 class UnitModel(tuple):
@@ -483,6 +504,10 @@ def test_the_pulid_patch_runs_the_patch_it_replaced_then_each_callback_in_its_si
 DRAWN_KEYPOINTS = torch.full((1, 2, 16, 3), 0.5)
 
 
+def with_the_mask_of_apply_instantid_controlnet(positive, mask):
+    return positive if mask is None else [[c, d | {"mask": mask, "set_area_to_bounds": False}] for c, d in positive]
+
+
 @pytest.fixture
 def instantid_nodes(pack, monkeypatch):
     import nodes
@@ -502,8 +527,9 @@ def instantid_nodes(pack, monkeypatch):
 
     class ApplyInstantIDControlNet:
         def apply_controlnet(self, face_embeds, control_net, image_kps, positive, negative, strength, start_at, end_at, mask=None):
-            calls.append(("controlnet", face_embeds, image_kps, strength, start_at, end_at, mask))
-            return ([[c, d | {"face": face_embeds["cond"], "mask": mask}] for c, d in positive], [[c, d | {"face": face_embeds["cond"]}] for c, d in negative])
+            calls.append(("controlnet", face_embeds, image_kps, strength, start_at, end_at))
+            positive, negative = ([[c, d | {"face": face_embeds["cond"]}] for c, d in prompt] for prompt in (positive, negative))
+            return with_the_mask_of_apply_instantid_controlnet(positive, mask), negative
 
     for node in (InstantIDAttentionPatch, FaceKeypointsPreprocessor, ApplyInstantIDControlNet):
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, node.__name__, node)
@@ -530,12 +556,34 @@ def test_regional_adapter_patches_the_model_and_gives_its_region_a_copy_of_the_p
     assert model == ("base", 0.8, 1.2)
     assert [(d.get("face"), d["text"]) for _, d in positives] == [(face_a, "two people in a park"), (face_b, "two people in a park"), (None, "two people in a park")]
     assert [d["face"] for _, d in negatives] == [face_a, face_b]
-    assert torch.equal(positives[2][1]["mask"], columns((6, 10, 1.0)))
+    assert [torch.equal(d["mask"], mask) for (_, d), mask in zip(positives, (left, right, columns((6, 10, 1.0))), strict=True)] == [True] * 3
     assert [(call[0], call[2:6]) for call in instantid_nodes if call[0] == "attention"] == [("attention", (0.8, 0.1, 0.9, 0.2)), ("attention", (1.2, 0.0, 1.0, 0.0))]
     controlnets = [call for call in instantid_nodes if call[0] == "controlnet"]
     assert [(call[3:6], call[1]["noise"]) for call in controlnets] == [((0.6, 0.1, 0.9), 0.2), ((1.5, 0.0, 1.0), 0.0)]
     assert [torch.equal(call[2], pose + 1.0) for call, pose in zip(controlnets, (pose_a, pose_b))] == [True, True]
-    assert [call[-1] for call in instantid_nodes if call[0] != "keypoints"] == [left, right, left, right]
+    assert [call[-1] for call in instantid_nodes if call[0] == "attention"] == [left, right]
+
+
+def test_an_instantid_entry_with_adapter_scope_model_keeps_the_masks_of_the_prompt_in_its_copy_and_counts_its_own_mask_once(pack, instantid_nodes):
+    face, = faces(1)
+    entry = regional(pack, instantid(pack), 0.8, image=face, mask=columns((0, 12, 0.5)))
+    positive = [[torch.ones(1), {"text": "a fox", "mask": columns((0, 8, 1.0))}], [torch.ones(1), {"text": "a cat", "mask": columns((12, 16, 1.0))}]]
+    negative = [[torch.zeros(1), {"text": "blurry"}]]
+    _, positives, negatives = pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), positive, negative, regional_adapter1=entry)
+    expected = [("a fox", True, columns((0, 8, 0.5))), ("a fox", False, columns((0, 8, 0.5))), ("a cat", False, columns((12, 16, 1.0)))]
+    for (_, values), (prompt, has_the_face, mask) in zip(positives, expected, strict=True):
+        assert (values["text"], "face" in values) == (prompt, has_the_face) and torch.equal(values["mask"], mask)
+    assert [(values["face"] is face, "mask" in values) for _, values in negatives] == [(True, False)]
+
+
+def test_masks_of_an_entry_and_of_the_prompt_with_other_numbers_of_frames_meet_frame_by_frame_as_the_sampler_repeats_each_over_a_batch(pack, instantid_nodes):
+    region = torch.cat([columns((0, 12, 0.5)), columns((0, 4, 1.0))])
+    of_prompt = torch.cat([columns((0, 8, 1.0)), columns((2, 16, 1.0)), columns((0, 16, 0.25))])
+    entry = regional(pack, instantid(pack), 0.8, image=faces(1)[0], mask=region)
+    positive, negative = [[torch.ones(1), {"text": "a fox", "mask": of_prompt}]], [[torch.zeros(1), {"text": "blurry"}]]
+    _, positives, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), positive, negative, regional_adapter1=entry)
+    frames = [(region[i % 2], of_prompt[i % 3]) for i in range(6)]
+    assert [("face" in values, torch.equal(values["mask"], torch.stack([(own if "face" in values else 1 - own) * mask for own, mask in frames]))) for _, values in positives] == [(True, True), (False, True)]
 
 
 def test_a_pose_picture_without_a_face_is_taken_as_the_keypoints_picture_it_is(pack, instantid_nodes):
@@ -564,9 +612,9 @@ def test_regional_adapter_of_instantid_without_a_mask_covers_the_whole_picture_w
     positive, negative = [[torch.ones(1), {"text": "a person in a park"}]], [[torch.zeros(1), {}]]
     model, positives, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), positive, negative, regional_adapter1=entry)
     assert model == ("base", 0.8)
-    assert [(d["face"] is reference, d["mask"]) for _, d in positives] == [(True, None)]
+    assert [(d["face"] is reference, "mask" in d) for _, d in positives] == [(True, False)]
     assert [call[0] for call in instantid_nodes] == ["attention", "keypoints", "controlnet"]
-    assert instantid_nodes[0][-1] is None and instantid_nodes[2][-1] is None
+    assert instantid_nodes[0][-1] is None
     assert torch.equal(instantid_nodes[1][1], reference)
 
 
@@ -751,18 +799,18 @@ def small_model(kind, **config):
 
 FLUX1_HEADS, FLUX1_AXES = 24, [16, 56, 56]
 FLUX1_WIDTH = FLUX1_HEADS * sum(FLUX1_AXES)
-ONE_BLOCK = {"double": {"depth": 1, "depth_single_blocks": 0}, "single": {"depth": 0, "depth_single_blocks": 1}}
+FLUX1_BLOCKS = {"double": {"depth": 1, "depth_single_blocks": 0}, "single": {"depth": 0, "depth_single_blocks": 1}, "double and single": {"depth": 1, "depth_single_blocks": 1}}
 
 
-def small_flux1(axes_dim, block):
+def small_flux1(axes_dim, blocks):
     return small_model("Flux", image_model="flux", guidance_embed=False, out_channels=16, patch_size=2, vec_in_dim=8, context_in_dim=8,
-                       hidden_size=FLUX1_HEADS * sum(axes_dim), num_heads=FLUX1_HEADS, axes_dim=axes_dim, **ONE_BLOCK[block], mlp_ratio=1 / 24, theta=10000, qkv_bias=True, txt_ids_dims=[])
+                       hidden_size=FLUX1_HEADS * sum(axes_dim), num_heads=FLUX1_HEADS, axes_dim=axes_dim, **FLUX1_BLOCKS[blocks], mlp_ratio=1 / 24, theta=10000, qkv_bias=True, txt_ids_dims=[])
 
 
-def small_pulid_flux(pack, monkeypatch, block):
-    base = small_flux1(FLUX1_AXES, block)
+def small_pulid_flux(pack, monkeypatch, blocks):
+    base = small_flux1(FLUX1_AXES, blocks)
     models, face = torch.nn.Module(), torch.randn(1, 4, 2048)
-    models.pulid_ca = torch.nn.ModuleList([pack.regional_adapters.PerceiverAttention(FLUX1_WIDTH, 128, 16, 2048, False)])
+    models.pulid_ca = torch.nn.ModuleList([pack.regional_adapters.PerceiverAttention(FLUX1_WIDTH, 128, 16, 2048, False) for _ in range(sum(FLUX1_BLOCKS[blocks].values()))])
     monkeypatch.setattr(pack.regional_adapters, "id_embedding", lambda models, image: face)
     return base, pack.regional_adapters.PulidFluxModels(on_the_cpu(with_random_weights(models)), "EVA_CLIP", face_analysis(), "pulid_flux.safetensors")
 
@@ -771,20 +819,20 @@ def small_ipadapter_pipe(pack, models):
     return pack.regional_nodes.NativeIPAdapterPipe(models, unit_model("pipe model"), models.clip_vision)
 
 
-def small_flux1_instantx(pack, tmp_path, block):
-    base = small_flux1([2, 2, 2], block)
+def small_flux1_instantx(pack, tmp_path, blocks):
+    base = small_flux1([2, 2, 2], blocks)
     seen, head = torch.randn(1, 5, 16), with_random_weights(pack.regional_adapters.SiglipPoolingHead(16)).state_dict()
     safetensors.torch.save_file({f"vision_model.head.{name}": weight for name, weight in head.items()}, str(tmp_path / "siglip.safetensors"))
     sd = {"image_proj": {"proj.0.weight": torch.randn(32, 16), "proj.0.bias": torch.randn(32), "proj.2.weight": torch.randn(16, 32), "proj.2.bias": torch.randn(16),
                          "norm.weight": torch.randn(8), "norm.bias": torch.randn(8)},
-          "ip_adapter": {"0.to_k_ip.weight": torch.randn(144, 8), "0.to_v_ip.weight": torch.randn(144, 8)}}
+          "ip_adapter": {f"{layer}.to_{name}_ip.weight": torch.randn(144, 8) for layer in range(sum(FLUX1_BLOCKS[blocks].values())) for name in ("k", "v")}}
     adapter = pack.regional_adapters.InstantXIPAdapter(sd, str(tmp_path / "siglip.safetensors"), num_tokens=2, context_dim=8, hidden_size=144, embed_dim=16)
     clip_vision = SimpleNamespace(encode_image=lambda image, crop: {"last_hidden_state": seen})
     return base, small_ipadapter_pipe(pack, pack.regional_adapters.IPAdapterFluxModels(adapter, clip_vision, "ip-adapter.bin"))
 
 
-def small_flux1_xlabs(pack):
-    base = small_flux1(FLUX1_AXES, "double")
+def small_flux1_xlabs(pack, blocks):
+    base = small_flux1(FLUX1_AXES, blocks)
     seen, black = torch.randn(1, 16), torch.randn(1, 16)
     sd = {"ip_adapter_proj_model.proj.weight": torch.randn(16, 16), "ip_adapter_proj_model.proj.bias": torch.randn(16),
           "ip_adapter_proj_model.norm.weight": torch.randn(8), "ip_adapter_proj_model.norm.bias": torch.randn(8)}
@@ -797,12 +845,13 @@ def small_flux1_xlabs(pack):
     return base, small_ipadapter_pipe(pack, pack.regional_adapters.IPAdapterFluxModels(adapter, clip_vision, "ip_adapter.safetensors"))
 
 
-def small_sd35_instantx(pack):
-    base = small_model("SD3", pos_embed_scaling_factor=None, depth=1, input_size=None, num_patches=64, pos_embed_max_size=8, adm_in_channels=8,
-                       context_embedder_config={"target": "torch.nn.Linear", "params": {"in_features": 8, "out_features": 64}})
+def small_sd35_instantx(pack, blocks=1):
+    width = 64 * blocks  # SD3.5 has a head of 64 for each of its blocks
+    base = small_model("SD3", pos_embed_scaling_factor=None, depth=blocks, input_size=None, num_patches=64, pos_embed_max_size=8, adm_in_channels=8,
+                       context_embedder_config={"target": "torch.nn.Linear", "params": {"in_features": 8, "out_features": width}})
     models, seen = torch.nn.Module(), torch.randn(1, 5, 8)
     models.image_proj = pack.regional_adapters.TimeResampler(dim=16, depth=1, dim_head=8, heads=2, num_queries=4, embedding_dim=8, output_dim=8, timestep_in_dim=32)
-    models.ip_adapter = torch.nn.ModuleList([pack.regional_adapters.IPAttnProcessor(hidden_size=64, ip_dim=8, head_dim=64, t_emb_dim=16)])
+    models.ip_adapter = torch.nn.ModuleList([pack.regional_adapters.IPAttnProcessor(hidden_size=width, ip_dim=8, head_dim=64, t_emb_dim=16) for _ in range(blocks)])
     clip_vision = SimpleNamespace(encode_image=lambda image, crop: {"penultimate_hidden_states": seen * image.mean()})
     return base, small_ipadapter_pipe(pack, pack.regional_adapters.IPAdapterSD3Models(on_the_cpu(with_random_weights(models)), clip_vision, "ip-adapter.bin"))
 
@@ -812,7 +861,7 @@ SMALL_ADAPTERS = {
     "PuLID FLUX, a single block": lambda pack, tmp_path, monkeypatch: small_pulid_flux(pack, monkeypatch, "single"),
     "FLUX.1 InstantX, a double block": lambda pack, tmp_path, monkeypatch: small_flux1_instantx(pack, tmp_path, "double"),
     "FLUX.1 InstantX, a single block": lambda pack, tmp_path, monkeypatch: small_flux1_instantx(pack, tmp_path, "single"),
-    "FLUX.1 XLabs, a double block": lambda pack, tmp_path, monkeypatch: small_flux1_xlabs(pack),
+    "FLUX.1 XLabs, a double block": lambda pack, tmp_path, monkeypatch: small_flux1_xlabs(pack, "double"),
     "SD3.5 InstantX, a joint block": lambda pack, tmp_path, monkeypatch: small_sd35_instantx(pack),
 }
 
@@ -820,10 +869,16 @@ SMALL_ADAPTERS = {
 SAMPLING_STEPS = 4
 
 
-def sampled(model, step):
+def prompt_filled_with(value):
+    return [[torch.full((1, 3, 8), value), {"pooled_output": torch.full((1, 8), value)}]]
+
+
+PLAIN_PROMPT, NEGATIVE_PROMPT = prompt_filled_with(1.0), prompt_filled_with(-1.0)
+
+
+def sampled(model, step, positive=PLAIN_PROMPT, negative=NEGATIVE_PROMPT):
     import comfy.sample
-    noise = torch.randn(1, 16, 16, 16, generator=torch.Generator().manual_seed(2))
-    positive, negative = ([[torch.full((1, 3, 8), value), {"pooled_output": torch.full((1, 8), value)}]] for value in (1.0, -1.0))
+    noise = torch.randn(1, model.model.latent_format.latent_channels, 16, 16, generator=torch.Generator().manual_seed(2))
     return comfy.sample.sample(model, noise, SAMPLING_STEPS, 2.0, "euler", "simple", positive, negative, torch.zeros_like(noise), start_step=step, last_step=step + 1,
                                force_full_denoise=True, disable_pbar=True, seed=2)
 
@@ -1345,22 +1400,33 @@ BLOCK = ("input", 4, 0)
 
 
 class StackedPatch:
-    """Attn2Replace of IPAdapter Plus, PuLID_ComfyUI and ComfyUI InstantID: one patch per block that add() takes more entries into."""
-    def __init__(self, weight):
+    """Attn2Replace of IPAdapter Plus, PuLID_ComfyUI and ComfyUI InstantID."""
+    def __init__(self, weight, mask=None):
         self.weights = [weight]
+        self.masks = [mask]
 
-    def add(self, weight):
+    def add(self, weight, mask=None):
         self.weights.append(weight)
+        self.masks.append(mask)
+
+    def __call__(self, q, k, v, extra_options):
+        from comfy.ldm.modules.attention import optimized_attention
+        out = optimized_attention(q, k, v, extra_options["n_heads"])
+        _, _, height, width = extra_options["original_shape"]
+        rows = math.isqrt(q.shape[1] * height // width)
+        for weight, mask in zip(self.weights, self.masks):
+            out = out + (weight if mask is None else weight * torch.nn.functional.interpolate(mask[None], size=(rows, q.shape[1] // rows), mode="area").reshape(1, -1, 1))
+        return out
 
 
-def stacking_apply(model, weight):
+def stacking_apply(model, weight, mask=None):
     """What the apply functions of those packs do: clone the model, then add() to the attn2 patch of the block or set a new one."""
     model = model.clone()
     attn2 = model.model_options["transformer_options"].get("patches_replace", {}).get("attn2", {})
     if BLOCK in attn2:
-        attn2[BLOCK].add(weight)
+        attn2[BLOCK].add(weight, mask=mask)
     else:
-        model.set_model_attn2_replace(StackedPatch(weight), *BLOCK)
+        model.set_model_attn2_replace(StackedPatch(weight, mask), *BLOCK)
     return model
 
 
@@ -1383,12 +1449,12 @@ def stacking_nodes(pack, monkeypatch):
         def INPUT_TYPES(s):
             return {"required": {"weight_type": (["linear"],)}}
 
-        def apply_ipadapter(self, model, weight, **inputs):
-            return (stacking_apply(model, weight),)
+        def apply_ipadapter(self, model, weight, attn_mask, **inputs):
+            return (stacking_apply(model, weight, attn_mask),)
 
     class InstantIDAttentionPatch:
         def patch_attention(self, instantid, insightface, image, model, weight, start_at, end_at, noise=0.0, mask=None):
-            return (None if model is None else stacking_apply(model, weight)), {"cond": image}
+            return (None if model is None else stacking_apply(model, weight, mask)), {"cond": image}
 
     class FaceKeypointsPreprocessor:
         def preprocess_image(self, faceanalysis, image):
@@ -1396,7 +1462,7 @@ def stacking_nodes(pack, monkeypatch):
 
     class ApplyInstantIDControlNet:
         def apply_controlnet(self, face_embeds, control_net, image_kps, positive, negative, strength, start_at, end_at, mask=None):
-            return positive, negative
+            return with_the_mask_of_apply_instantid_controlnet(positive, mask), negative
 
     for node in (IPAdapterAdvanced, InstantIDAttentionPatch, FaceKeypointsPreprocessor, ApplyInstantIDControlNet):
         monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, node.__name__, node)
@@ -1451,3 +1517,860 @@ def test_ipadapter_plus_adds_to_a_copy_of_the_pulid_patch_of_a_model_that_went_t
         model = apply_entry(pack, first, "IPAdapter Plus", weight)
     assert attn2(first)[key] is pulid_patch and pulid_patch.callback == [pack.regional_adapters.pulid_attention] and len(pulid_patch.kwargs) == 1
     assert attn2(model)[key].callback == [pack.regional_adapters.pulid_attention, 0.5]  # the stand-in adds its weight as its callback
+
+
+REGION_PROMPT = prompt_filled_with(0.5)
+LEFT_HALF, RIGHT_HALF = columns((0, 8, 1.0)), columns((8, 16, 1.0))
+FIRST_BLOCK, SECOND_BLOCK = SD15_BLOCKS_IN_VECTOR_ORDER[:2]
+
+
+STD_AT_WHICH_A_LORA_CHANGES_THE_ENCODING = 0.5
+
+
+def small_clip():
+    import comfy.sd
+    from comfy.sd1_clip import SD1ClipModel, SD1Tokenizer
+    config = {"hidden_size": SIZE, "intermediate_size": SIZE, "num_attention_heads": 1, "num_hidden_layers": 1}
+    clip = comfy.sd.CLIP(SimpleNamespace(params={}, clip=SD1ClipModel, tokenizer=SD1Tokenizer), model_options={"clip_l_model_config": config, "dtype": torch.float32})
+    for weight in clip.cond_stage_model.state_dict().values():
+        weight.normal_(0.0, STD_AT_WHICH_A_LORA_CHANGES_THE_ENCODING)
+    return clip
+
+
+@pytest.fixture
+def tiny_two_loras(pack, tmp_path, monkeypatch):
+    tiny = tiny_models(SD15_BLOCKS_IN_VECTOR_ORDER + [OUTSIDE])
+    tiny.clip = small_clip()
+    other_lora = {name: torch.randn_like(value) for name, value in tiny.lora.items()}
+    safetensors.torch.save_file(other_lora, str(tmp_path / "unit-other.safetensors"))
+    return SimpleNamespace(**vars(tiny), other_lora=other_lora, lora_name=saved_lora(pack, tiny.lora, tmp_path, monkeypatch))
+
+
+def load_loras(model, *loras_and_strengths):
+    from comfy.sd import load_lora_for_models
+    for lora, strength in loras_and_strengths:
+        model, _ = load_lora_for_models(model, None, lora, strength, 0.0)
+    return model
+
+
+def image_attention_lora(model):
+    layer = "diffusion_model.double_blocks.0.img_attn.qkv"
+    out_features, in_features = model.get_model_object(f"{layer}.weight").shape
+    return {f"{layer}.lora_up.weight": torch.randn(out_features, 2) * 0.3, f"{layer}.lora_down.weight": torch.randn(2, in_features) * 0.3}
+
+
+def load_image_attention_lora_in_bypass_mode(model):
+    from comfy.sd import load_bypass_lora_for_models
+    return load_bypass_lora_for_models(model, None, image_attention_lora(model), 0.8, 0.0)[0]
+
+
+def merge_with_a_model_that_has_a_lora(model):
+    from comfy_extras.nodes_model_merging import ModelMergeSimple
+    return ModelMergeSimple().merge(model, load_loras(model, (image_attention_lora(model), 0.8)), 0.25)[0]
+
+
+def with_attention_settings(lora):
+    settings = torch.tensor(list(b'{"attention": "comfy_kitchen_int8"}'), dtype=torch.uint8)
+    return lora | {"diffusion_model.double_blocks.0.comfy_attention.config": settings}
+
+
+def load_image_attention_lora_with_attention_settings(model):
+    return load_loras(model, (with_attention_settings(image_attention_lora(model)), 0.8))
+
+
+def set_model_sampling(model):
+    from comfy_extras.nodes_model_advanced import ModelSamplingFlux
+    return ModelSamplingFlux().patch(model, 1.15, 0.5, 1024, 1024)[0]
+
+
+def weights_while_sampling(model, hooks=None):
+    import comfy.hooks
+    model = model.clone()
+    model.patch_model()
+    if hooks is not None:
+        model.register_all_hook_patches(hooks, comfy.hooks.create_target_dict(comfy.hooks.EnumWeightTarget.Model))
+        model.patch_hooks(hooks)
+    found = {key: value.clone() for key, value in model.model.state_dict().items()}
+    model.unpatch_hooks()
+    model.unpatch_model()
+    return found
+
+
+def changed_weights(got, base):
+    return [key for key in base if not torch.equal(got[key], base[key])]
+
+
+def apply_and_check_left_half(pack, model, entry):
+    model, (region_positive, plain_positive), (region_negative, plain_negative) = pack.regional_nodes.ApplyRegionalAdapters.doit(
+        model, PLAIN_PROMPT, NEGATIVE_PROMPT, regional_adapter1=entry)
+    for conditioning, mask in ((region_positive, LEFT_HALF), (region_negative, LEFT_HALF), (plain_positive, RIGHT_HALF), (plain_negative, RIGHT_HALF)):
+        assert torch.equal(conditioning[1]["mask"], mask)
+    assert plain_positive[0] is PLAIN_PROMPT[0][0] and plain_negative[0] is region_negative[0] is NEGATIVE_PROMPT[0][0]
+    assert "hooks" not in plain_positive[1] and "hooks" not in plain_negative[1]
+    # the sampler runs the prompt and the negative prompt in one call when they share one HookGroup
+    assert region_positive[1].get("hooks") is region_negative[1].get("hooks")
+    return model, region_positive[0], region_positive[1].get("hooks")
+
+
+def wildcard_widgets(text, mode="fixed"):
+    return {"wildcard_text": "a text that is not populated", "populated_text": text, "mode": mode, "Select to add LoRA": "Select the LoRA to add to the text",
+            "Select to add Wildcard": "Select the Wildcard to add to the text", "seed": 3, "unique_id": "9"}
+
+
+@pytest.fixture
+def region_of_text(pack, comfyui, wildcards, monkeypatch):
+    import nodes
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "ImpactWildcardEncode", SimpleNamespace(process_with_loras=wildcards.process_with_loras))
+    return lambda model, clip, text, mask=LEFT_HALF: pack.regional_nodes.RegionalWildcardEncode.doit(model=model, clip=clip, mask=mask, **wildcard_widgets(text))[0]
+
+
+def assert_region_has_the_weights_of(pack, base, entry, model_with_loras):
+    without_loras, expected = weights_while_sampling(base), weights_while_sampling(model_with_loras)
+    applied, _, hooks = apply_and_check_left_half(pack, base, entry)
+    assert_same_weights(weights_while_sampling(applied, hooks), expected)
+    assert_same_weights(weights_while_sampling(applied), without_loras)
+    return changed_weights(expected, without_loras)
+
+
+def test_regional_wildcard_encode_has_the_widgets_of_wildcard_encode_without_those_of_its_encoder(pack):
+    wildcard_encode = pack.mappings["WildcardEncode //Inspire"].INPUT_TYPES()["required"]
+    widgets = ["wildcard_text", "populated_text", "mode", "Select to add LoRA", "Select to add Wildcard", "seed"]
+    assert list(wildcard_encode) == ["model", "clip", "token_normalization", "weight_interpretation"] + widgets
+    for node, region_inputs in (("RegionalWildcardEncode //Inspire", ["mask"]), ("RegionalWildcardEncodeColorMask //Inspire", ["color_mask", "mask_color"])):
+        inputs = pack.mappings[node].INPUT_TYPES()
+        assert list(inputs["required"]) == ["model", "clip"] + region_inputs + widgets and inputs["hidden"] == {"unique_id": "UNIQUE_ID"}
+        assert [inputs["required"][name] for name in widgets] == [wildcard_encode[name] for name in widgets]
+
+
+@pytest.mark.parametrize("base_strength,strengths", [(None, (0.8, 0.3)), (None, (0.8, 0.8)), (0.6, (0.8, 0.3))], ids=["two strengths", "one strength", "a model with a LoRA"])
+def test_regional_wildcard_encode_gives_its_region_the_loras_of_its_tags_and_its_text_encoded_with_them_and_leaves_its_model_and_clip_as_they_were(pack, region_of_text, tiny_two_loras, base_strength, strengths):
+    from comfy.sd import load_lora_for_models
+    base, clip = tiny_two_loras.model, tiny_two_loras.clip
+    if base_strength is not None:
+        base, clip = load_lora_for_models(base, clip, tiny_two_loras.other_lora, base_strength, base_strength)
+    model_with_loras, clip_with_loras = base, clip
+    for lora, strength, strength_clip in zip((tiny_two_loras.lora, tiny_two_loras.other_lora), strengths, (0.5, 0.4)):
+        model_with_loras, clip_with_loras = load_lora_for_models(model_with_loras, clip_with_loras, lora, strength, strength_clip)
+    weights_before, prompt_before = weights_while_sampling(base), encoded(clip, "a fox")
+
+    entry = region_of_text(base, clip, f"a fox <lora:unit-tiny:{strengths[0]}:0.5> <lora:unit-other:{strengths[1]}:0.4>")
+    assert len(assert_region_has_the_weights_of(pack, base, entry, model_with_loras)) == len(SD15_BLOCKS_IN_VECTOR_ORDER + [OUTSIDE])
+    torch.testing.assert_close(prompt_of_the_region(pack, base, entry), encoded(clip_with_loras, "a fox"))
+    assert_same_weights(weights_while_sampling(base), weights_before)
+    torch.testing.assert_close(encoded(clip, "a fox"), prompt_before)
+    assert (encoded(clip_with_loras, "a fox")[0] - prompt_before[0]).abs().max() > 0.01
+
+
+def test_regional_wildcard_encode_encodes_what_wildcard_encode_encodes_for_a_text_with_break_and_options_at_its_seed(pack, region_of_text, wildcards, tiny_two_loras):
+    text = "a {red|blue|green|white} fox <lora:unit-tiny:0.8:0.5> BREAK in {snow|rain|fog}"
+    assert wildcards.process(text, 3) != wildcards.process(text, 5)
+    _, _, ((prompt, values),) = wildcards.process_with_loras(wildcard_opt=text, model=tiny_two_loras.model, clip=tiny_two_loras.clip, seed=3)
+    assert prompt.shape[1] == 2 * 77
+    torch.testing.assert_close(prompt_of_the_region(pack, tiny_two_loras.model, region_of_text(tiny_two_loras.model, tiny_two_loras.clip, text)), (prompt, values["pooled_output"]))
+
+
+def test_regional_wildcard_encode_gives_its_region_the_block_weights_of_a_tag_with_lbw(pack, region_of_text, tiny_two_loras):
+    entry = region_of_text(tiny_two_loras.model, tiny_two_loras.clip, f"a fox <lora:unit-tiny:0.8:0.5:LBW={HOOK_VECTOR};>")
+    lbw_model = make_lbw(pack, tiny_two_loras, tiny_two_loras.lora_name, HOOK_VECTOR)
+    model_with_lora, clip_with_lora = pack.lora_block_weight.ApplyLBW.doit(tiny_two_loras.model, tiny_two_loras.clip, 0.8, 0.5, lbw_model)
+    assert assert_region_has_the_weights_of(pack, tiny_two_loras.model, entry, model_with_lora)
+    torch.testing.assert_close(prompt_of_the_region(pack, tiny_two_loras.model, entry), encoded(clip_with_lora, "a fox"))
+
+
+@pytest.mark.parametrize("change_base", [merge_with_a_model_that_has_a_lora, load_image_attention_lora_in_bypass_mode, load_image_attention_lora_with_attention_settings, set_model_sampling],
+                         ids=["a merge", "a LoRA in bypass mode", "a LoRA with attention settings", "ModelSamplingFlux"])
+def test_regional_wildcard_encode_gives_its_region_only_its_tags_on_a_model_that_already_has_what_cannot_be_limited_to_a_region(pack, region_of_text, tmp_path, monkeypatch, change_base):
+    base = change_base(small_flux1([2, 2, 2], "double"))
+    assert base.patches or base.injections or base.object_patches
+    lora = image_attention_lora(base)
+    saved_lora(pack, lora, tmp_path, monkeypatch)
+    entry = region_of_text(base, small_clip(), "a fox <lora:unit-tiny:0.8>")
+    assert assert_region_has_the_weights_of(pack, base, entry, load_loras(base, (lora, 0.8))) == ["diffusion_model.double_blocks.0.img_attn.qkv.weight"]
+
+
+def test_apply_regional_adapters_takes_a_wildcard_region_on_a_model_with_a_lora_the_model_of_the_region_lacks(pack, region_of_text, tiny_two_loras):
+    entry = region_of_text(tiny_two_loras.model, tiny_two_loras.clip, "a fox <lora:unit-tiny:0.8>")
+    model_for_the_picture = load_loras(tiny_two_loras.model, (tiny_two_loras.other_lora, 0.6))
+    assert assert_region_has_the_weights_of(pack, model_for_the_picture, entry, load_loras(model_for_the_picture, (tiny_two_loras.lora, 0.8)))
+
+
+def test_regional_wildcard_encode_patches_a_weight_in_the_order_of_its_tags(pack, region_of_text, tiny_two_loras, tmp_path):
+    def lora_of(lora, *blocks):
+        return {name: value for name, value in lora.items() if name.startswith(tuple(f"lora_unet_{block.replace('.', '_')}.lora_" for block in blocks))}
+
+    loras = [("first", lora_of(tiny_two_loras.lora, FIRST_BLOCK), 0.8), ("overwriting", {f"lora_unet_{SECOND_BLOCK.replace('.', '_')}.set_weight": torch.randn(SIZE, SIZE)}, 0.5),
+             ("last", lora_of(tiny_two_loras.other_lora, FIRST_BLOCK, SECOND_BLOCK), 0.3)]
+    for name, lora, _ in loras:
+        safetensors.torch.save_file(lora, str(tmp_path / f"unit-{name}.safetensors"))
+    entry = region_of_text(tiny_two_loras.model, tiny_two_loras.clip, "a fox" + "".join(f"<lora:unit-{name}:{strength}>" for name, _, strength in loras))
+    model_with_loras = load_loras(tiny_two_loras.model, *((lora, strength) for _, lora, strength in loras))
+    assert len(assert_region_has_the_weights_of(pack, tiny_two_loras.model, entry, model_with_loras)) == 2
+
+
+def test_regional_wildcard_encode_keeps_the_part_of_a_weight_and_the_function_of_a_flux_lora_in_the_format_of_diffusers(pack, region_of_text, tmp_path, monkeypatch):
+    model = small_flux1([2, 2, 2], "double")
+    width = model.get_model_object("diffusion_model.double_blocks.0.img_attn.qkv.weight").shape[1]
+    lora = {"transformer.transformer_blocks.0.attn.to_k.lora_A.weight": torch.randn(2, width), "transformer.transformer_blocks.0.attn.to_k.lora_B.weight": torch.randn(width, 2),
+            "transformer.norm_out.linear.lora_A.weight": torch.randn(2, width), "transformer.norm_out.linear.lora_B.weight": torch.randn(2 * width, 2)}
+    saved_lora(pack, lora, tmp_path, monkeypatch)
+    entry = region_of_text(model, small_clip(), "a fox <lora:unit-tiny:0.8>")
+    assert sorted(assert_region_has_the_weights_of(pack, model, entry, load_loras(model, (lora, 0.8)))) == [
+        "diffusion_model.double_blocks.0.img_attn.qkv.weight", "diffusion_model.final_layer.adaLN_modulation.1.weight"]
+
+
+def test_a_wildcard_region_without_a_lora_on_the_diffusion_model_has_a_prompt_of_its_own_and_no_hooks(pack, region_of_text, tiny_two_loras, tmp_path):
+    from comfy.sd import load_lora_for_models
+    text_encoder_lora = {name: value for name, value in tiny_two_loras.lora.items() if name.startswith("lora_te_")}
+    safetensors.torch.save_file(text_encoder_lora, str(tmp_path / "unit-text-encoder.safetensors"))
+    _, clip_with_lora = load_lora_for_models(None, tiny_two_loras.clip, text_encoder_lora, 0.0, 0.5)
+    for text, clip in (("a fox", tiny_two_loras.clip), ("a fox <lora:unit-tiny:0:0.5>", clip_with_lora), ("a fox <lora:unit-text-encoder:0.8:0.5>", clip_with_lora)):
+        entry = region_of_text(tiny_two_loras.model, tiny_two_loras.clip, text)
+        _, _, hooks = apply_and_check_left_half(pack, tiny_two_loras.model, entry)
+        assert hooks is None
+        torch.testing.assert_close(prompt_of_the_region(pack, tiny_two_loras.model, entry), encoded(clip, "a fox"))
+
+
+def test_regional_wildcard_encode_shows_the_text_of_the_run_on_the_page_in_populate_mode_only(pack, region_of_text, wildcards, tiny_two_loras):
+    text = "a {red|blue|green|white} fox <lora:unit-tiny:0.8>"
+    shown = {"node_id": "9", "widget_name": "populated_text", "type": "text", "data": wildcards.process(text, 3)}
+    inputs = {"model": tiny_two_loras.model, "clip": tiny_two_loras.clip}
+    for mode, expected in (("populate", [shown]), ("fixed", []), ("reproduce", [])):
+        for node, region in ((pack.regional_nodes.RegionalWildcardEncode, {"mask": LEFT_HALF}), (pack.regional_nodes.RegionalWildcardEncodeColorMask, {"color_mask": color_image(), "mask_color": "#FF0000"})):
+            pack.prompt_server.sent.clear()
+            node.doit(**inputs, **region, **wildcard_widgets(text, mode))
+            assert events(pack, "inspire-node-feedback") == expected
+
+
+def test_regional_wildcard_encode_stops_at_a_tag_whose_loader_gives_another_model(pack, region_of_text, tiny_two_loras, monkeypatch):
+    import nodes
+
+    class NunchakuFluxLoraLoader:
+        def load_lora(self, model, lora_name, lora_strength):
+            return (on_the_cpu(copy.copy(model.model)),)
+
+    monkeypatch.setitem(nodes.NODE_CLASS_MAPPINGS, "NunchakuFluxLoraLoader", NunchakuFluxLoraLoader)
+    with pytest.raises(Exception, match=re.escape("Regional Wildcard Encode: a LoRA with `LOADER=` in its tag cannot be limited to a region, because that loader gives another model. "
+                                                  "Remove the tag and load the LoRA on the MODEL for Apply Regional Adapters.")):
+        region_of_text(tiny_two_loras.model, tiny_two_loras.clip, "a fox <lora:unit-tiny:0.8:LOADER=nunchaku>")
+
+
+@pytest.mark.parametrize("change_base", [lambda model: model, load_image_attention_lora_with_attention_settings], ids=["a plain model", "a model that already has such a LoRA"])
+def test_regional_wildcard_encode_stops_at_a_lora_file_that_replaces_a_part_of_the_model(pack, region_of_text, tmp_path, monkeypatch, change_base):
+    model = change_base(small_flux1([2, 2, 2], "double"))
+    saved_lora(pack, with_attention_settings(image_attention_lora(model)), tmp_path, monkeypatch)
+    with pytest.raises(Exception, match=re.escape("Regional Wildcard Encode: a LoRA of the tags cannot be limited to a region, because its file replaces a part of the model. "
+                                                  "Remove its tag and load the LoRA on the MODEL for Apply Regional Adapters.")):
+        region_of_text(model, small_clip(), "a fox <lora:unit-tiny:0.8>")
+
+
+def test_regional_wildcard_encode_asks_to_install_the_impact_pack_when_it_is_missing(pack, monkeypatch):
+    import nodes
+    monkeypatch.delitem(nodes.NODE_CLASS_MAPPINGS, "ImpactWildcardEncode", raising=False)
+    asked = []
+    monkeypatch.setattr(pack.utils, "try_install_custom_node", lambda url, msg: asked.append((url, msg)))
+    with pytest.raises(Exception, match=re.escape("To use 'Regional Wildcard Encode (Inspire)', you need to install 'Impact Pack'")):
+        pack.regional_nodes.RegionalWildcardEncode.doit(model="model", clip="clip", mask=LEFT_HALF, **wildcard_widgets("a fox"))
+    assert asked == [("https://github.com/ltdrdata/ComfyUI-Impact-Pack", "To use 'Regional Wildcard Encode (Inspire)' node, 'Impact Pack' extension is required.")]
+
+
+@pytest.fixture(params=["Make LBW", "Stack LBW"])
+def lbw_model(request, pack, tiny_two_loras):
+    lbw_model = make_lbw(pack, tiny_two_loras, tiny_two_loras.lora_name, HOOK_VECTOR)
+    if request.param == "Stack LBW":
+        other = make_lbw(pack, tiny_two_loras, "unit-other.safetensors", HOOK_VECTOR)
+        lbw_model, = pack.lora_block_weight.StackLBW.doit(0.4, 0.6, prev_lbw_model=lbw_model, lbw_model=other)
+    return lbw_model
+
+
+def encoded(clip, text):
+    import nodes
+    (prompt, values), = nodes.CLIPTextEncode().encode(clip, text)[0]
+    return prompt, values["pooled_output"]
+
+
+def prompt_of_the_region(pack, model, entry):
+    _, ((prompt, values), _), _ = pack.regional_nodes.ApplyRegionalAdapters.doit(model, PLAIN_PROMPT, NEGATIVE_PROMPT, regional_adapter1=entry)
+    return prompt, values["pooled_output"]
+
+
+def test_regional_lbw_gives_its_region_the_hooks_of_create_hook_lbw_at_strength_model(pack, tiny_two_loras, lbw_model):
+    entry, = pack.regional_nodes.RegionalLBW.doit(lbw_model, tiny_two_loras.clip, LEFT_HALF, 0.7, 0.5, "a fox")
+    applied, _, hooks = apply_and_check_left_half(pack, tiny_two_loras.model, entry)
+    expected = weights_while_sampling(tiny_two_loras.model, pack.lora_block_weight.CreateHookLBW.doit(lbw_model, 0.7, 0.0)[0])
+    assert_same_weights(weights_while_sampling(applied, hooks), expected)
+    assert changed_weights(expected, weights_while_sampling(applied))
+
+
+def test_regional_lbw_adds_its_loras_to_those_the_model_already_has(pack, tiny_two_loras, lbw_model):
+    base = load_loras(tiny_two_loras.model, (tiny_two_loras.other_lora, 0.6))
+    entry, = pack.regional_nodes.RegionalLBW.doit(lbw_model, tiny_two_loras.clip, LEFT_HALF, 0.7, 0.5, "a fox")
+    applied, _, hooks = apply_and_check_left_half(pack, base, entry)
+    model_with_both, _ = pack.lora_block_weight.ApplyLBW.doit(base, tiny_two_loras.clip, 0.7, 0.5, lbw_model)
+    assert_same_weights(weights_while_sampling(applied, hooks), weights_while_sampling(model_with_both))
+    assert_same_weights(weights_while_sampling(applied), weights_while_sampling(base))
+
+
+@pytest.mark.parametrize("text", ["a fox", ""], ids=["a text", "an empty text"])
+def test_regional_lbw_gives_its_region_what_clip_text_encode_gives_for_its_text_with_the_clip_of_apply_lbw_at_strength_clip(pack, tiny_two_loras, lbw_model, text):
+    entry, = pack.regional_nodes.RegionalLBW.doit(lbw_model, tiny_two_loras.clip, LEFT_HALF, 0.7, 0.5, text)
+    region_prompt = prompt_of_the_region(pack, tiny_two_loras.model, entry)
+    _, clip_with_loras = pack.lora_block_weight.ApplyLBW.doit(tiny_two_loras.model, tiny_two_loras.clip, 0.7, 0.5, lbw_model)
+    torch.testing.assert_close(region_prompt, encoded(clip_with_loras, text))
+    for got, plain in zip(region_prompt, encoded(tiny_two_loras.clip, text), strict=True):
+        assert (got - plain).abs().max() > 0.01
+
+
+def test_regional_lbw_at_strength_clip_0_gives_its_region_its_text_encoded_with_the_plain_clip(pack, tiny_two_loras, lbw_model):
+    entry, = pack.regional_nodes.RegionalLBW.doit(lbw_model, tiny_two_loras.clip, LEFT_HALF, 0.7, 0.0, "a fox")
+    torch.testing.assert_close(prompt_of_the_region(pack, tiny_two_loras.model, entry), encoded(tiny_two_loras.clip, "a fox"))
+
+
+def test_regional_lbw_adds_its_loras_to_those_the_clip_already_has_and_leaves_the_clip_as_it_was(pack, tiny_two_loras):
+    from comfy.sd import load_lora_for_models
+    _, clip = load_lora_for_models(None, tiny_two_loras.clip, tiny_two_loras.other_lora, 0.0, 0.6)
+    before = encoded(clip, "a fox")
+    lbw_model = make_lbw(pack, tiny_two_loras, tiny_two_loras.lora_name, HOOK_VECTOR)
+    entry, = pack.regional_nodes.RegionalLBW.doit(lbw_model, clip, LEFT_HALF, 0.7, 0.5, "a fox")
+    torch.testing.assert_close(encoded(clip, "a fox"), before)
+    _, clip_with_both = pack.lora_block_weight.ApplyLBW.doit(tiny_two_loras.model, clip, 0.7, 0.5, lbw_model)
+    torch.testing.assert_close(prompt_of_the_region(pack, tiny_two_loras.model, entry), encoded(clip_with_both, "a fox"))
+
+
+def test_an_lbw_region_without_a_lora_on_the_diffusion_model_has_no_hooks_entry(pack, tiny_two_loras, tmp_path):
+    bypassed, _ = pack.lora_block_weight.MakeLBW().doit(tiny_two_loras.model, tiny_two_loras.clip, tiny_two_loras.lora_name, False, 0, 4.0, 1.0, "Preset", HOOK_VECTOR, bypass=True)
+    lbw_model = make_lbw(pack, tiny_two_loras, tiny_two_loras.lora_name, HOOK_VECTOR)
+    off_in_a_stack, = pack.lora_block_weight.StackLBW.doit(0.0, 1.0, lbw_model=lbw_model)
+    safetensors.torch.save_file({name: value for name, value in tiny_two_loras.lora.items() if name.startswith("lora_te_")}, str(tmp_path / "unit-text-encoder.safetensors"))
+    text_encoder_only = make_lbw(pack, tiny_two_loras, "unit-text-encoder.safetensors", HOOK_VECTOR)
+    text_encoder_entry, = pack.regional_nodes.RegionalLBW.doit(text_encoder_only, tiny_two_loras.clip, LEFT_HALF, 1.0, 1.0, "a fox")
+    assert (prompt_of_the_region(pack, tiny_two_loras.model, text_encoder_entry)[0] - encoded(tiny_two_loras.clip, "a fox")[0]).abs().max() > 0.01
+    for entry, in (pack.regional_nodes.RegionalLBW.doit(bypassed, tiny_two_loras.clip, LEFT_HALF, 1.0, 1.0, "a fox"),
+                   pack.regional_nodes.RegionalLBW.doit(lbw_model, tiny_two_loras.clip, LEFT_HALF, 0.0, 0.5, "a fox"),
+                   pack.regional_nodes.RegionalLBW.doit(off_in_a_stack, tiny_two_loras.clip, LEFT_HALF, 1.0, 1.0, "a fox"),
+                   (text_encoder_entry,)):
+        _, positives, negatives = pack.regional_nodes.ApplyRegionalAdapters.doit(tiny_two_loras.model, PLAIN_PROMPT, NEGATIVE_PROMPT, regional_adapter1=entry)
+        assert ["hooks" in values for _, values in positives + negatives] == [False] * 4
+
+
+@pytest.mark.parametrize("positive,negative", [(PLAIN_PROMPT, None), (None, NEGATIVE_PROMPT)])
+def test_apply_regional_adapters_names_a_lora_entry_when_a_prompt_is_not_linked(pack, tiny_two_loras, positive, negative):
+    lbw_model = make_lbw(pack, tiny_two_loras, tiny_two_loras.lora_name, HOOK_VECTOR)
+    entry, = pack.regional_nodes.RegionalLBW.doit(lbw_model, tiny_two_loras.clip, LEFT_HALF, 1.0, 1.0, "a fox")
+    with pytest.raises(Exception, match="regional_adapter1 needs `positive` and `negative` linked, because it changes the prompt"):
+        pack.regional_nodes.ApplyRegionalAdapters.doit(tiny_two_loras.model, positive, negative, regional_adapter1=entry)
+
+
+def region_with_a_lora(pack, lora, strength, prompt, mask):
+    import comfy.hooks
+    hooks = comfy.hooks.create_hook_lora(lora, strength, 0.0)
+    return pack.regional_nodes.RegionalAdapter(mask, region_hooks=lambda model: hooks, region_prompt=prompt)
+
+
+def test_apply_regional_adapters_applies_a_lora_entry_next_to_an_entry_that_patches_the_attention_and_the_weights_of_the_model(pack, tiny_two_loras):
+    lora_entry = region_with_a_lora(pack, tiny_two_loras.lora, 0.8, REGION_PROMPT, LEFT_HALF)
+    patching_entry = pack.regional_nodes.RegionalAdapter(RIGHT_HALF, apply_model=lambda model, mask: load_loras(stacking_apply(model, 0.5, mask), (tiny_two_loras.other_lora, 0.3)))
+    model_with_both = load_loras(tiny_two_loras.model, (tiny_two_loras.other_lora, 0.3), (tiny_two_loras.lora, 0.8))
+    for entries in ((lora_entry, patching_entry), (patching_entry, lora_entry)):
+        model, positives, negatives = pack.regional_nodes.ApplyRegionalAdapters.doit(tiny_two_loras.model, PLAIN_PROMPT, NEGATIVE_PROMPT,
+                                                                                     regional_adapter1=entries[0], regional_adapter2=entries[1])
+        assert weights(model) == [0.5]
+        assert_same_weights(weights_while_sampling(model, positives[0][1]["hooks"]), weights_while_sampling(model_with_both))
+        assert [torch.equal(values["mask"], mask) for conditioning in (positives, negatives) for (_, values), mask in zip(conditioning, (LEFT_HALF, RIGHT_HALF), strict=True)] == [True] * 4
+
+
+@pytest.mark.parametrize("face_mask,plain_mask", [(columns((12, 16, 1.0)), columns((4, 12, 1.0))), (None, None)], ids=["a face region", "a face entry without a mask"])
+def test_apply_regional_adapters_limits_the_negative_prompt_of_every_region_to_its_mask_and_adds_the_plain_one_on_the_rest_when_an_entry_has_a_lora(pack, tiny_two_loras, face_mask, plain_mask):
+    lora_mask = columns((0, 4, 1.0))
+    hooks, = pack.lora_block_weight.CreateHookLBW.doit(make_lbw(pack, tiny_two_loras, tiny_two_loras.lora_name, HOOK_VECTOR), 1.0, 0.0)
+    lora_entry = pack.regional_nodes.RegionalAdapter(lora_mask, region_hooks=lambda model: hooks, region_prompt=REGION_PROMPT)
+    for entries in ((lora_entry, region(pack, "face", face_mask)), (region(pack, "face", face_mask), lora_entry)):
+        model, *prompts = pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), PLAIN_PROMPT, NEGATIVE_PROMPT, regional_adapter1=entries[0], regional_adapter2=entries[1])
+        assert model == ("base", "face")
+        for conditioning in prompts:
+            found = {"lora" if "hooks" in values else values.get("region", "plain"): values.get("mask") for _, values in conditioning}
+            expected = {"lora": lora_mask, "face": face_mask} | ({} if plain_mask is None else {"plain": plain_mask})
+            assert len(conditioning) == len(expected) and found.keys() == expected.keys()
+            assert all(found[name] is None if mask is None else torch.equal(found[name], mask) for name, mask in expected.items())
+
+
+def test_apply_regional_adapters_adds_what_the_other_entries_add_to_the_prompt_to_the_prompt_of_a_lora_region_in_the_order_of_its_inputs(pack, tiny_two_loras):
+    hooks, = pack.lora_block_weight.CreateHookLBW.doit(make_lbw(pack, tiny_two_loras, tiny_two_loras.lora_name, HOOK_VECTOR), 1.0, 0.0)
+    lora_entry = pack.regional_nodes.RegionalAdapter(LEFT_HALF, region_hooks=lambda model: hooks, region_prompt=[[torch.ones(1), {"text": "a fox"}]])
+    _, positives, negatives = pack.regional_nodes.ApplyRegionalAdapters.doit(
+        unit_model("base"), [[torch.ones(1), {"text": "two people"}]], [[torch.zeros(1), {"text": "blurry"}]], regional_adapter1=adding(pack, " in a park"),
+        regional_adapter2=lora_entry, regional_adapter3=adding(pack, " at noon"))
+    assert [("hooks" in values, values["text"]) for _, values in positives] == [(True, "a fox in a park at noon"), (False, "two people in a park at noon")]
+    assert [values["text"] for _, values in negatives] == ["blurry", "blurry"]
+
+
+@pytest.mark.parametrize("kind", ["Regional Wildcard Encode", "Regional LoRA Block Weight"])
+def test_the_color_mask_nodes_of_the_lora_entries_give_the_region_of_the_color_what_the_mask_nodes_give_it(pack, request, tiny_two_loras, kind):
+    red = columns((0, 4, 1.0))
+    if kind == "Regional Wildcard Encode":
+        text = "a {red|blue|green|white} fox <lora:unit-tiny:0.8:0.5>"
+        by_mask = request.getfixturevalue("region_of_text")(tiny_two_loras.model, tiny_two_loras.clip, text, red)
+        by_color, mask = pack.regional_nodes.RegionalWildcardEncodeColorMask.doit(model=tiny_two_loras.model, clip=tiny_two_loras.clip, color_mask=color_image(), mask_color="#FF0000", **wildcard_widgets(text))
+    else:
+        lbw_model = make_lbw(pack, tiny_two_loras, tiny_two_loras.lora_name, HOOK_VECTOR)
+        by_color, mask = pack.regional_nodes.RegionalLBWColorMask.doit(lbw_model, tiny_two_loras.clip, color_image(), "#FF0000", 0.7, 0.5, "a fox")
+        by_mask, = pack.regional_nodes.RegionalLBW.doit(lbw_model, tiny_two_loras.clip, red, 0.7, 0.5, "a fox")
+    assert torch.equal(mask, red)
+    (model, *got), (_, *expected) = (pack.regional_nodes.ApplyRegionalAdapters.doit(tiny_two_loras.model, PLAIN_PROMPT, NEGATIVE_PROMPT, regional_adapter1=entry) for entry in (by_color, by_mask))
+    for got_conditioning, expected_conditioning in zip(got, expected):
+        assert len(got_conditioning) == len(expected_conditioning) == 2
+        for (got_prompt, got_values), (expected_prompt, expected_values) in zip(got_conditioning, expected_conditioning):
+            torch.testing.assert_close(got_prompt, expected_prompt)
+            assert torch.equal(got_values["mask"], expected_values["mask"])
+    assert_same_weights(weights_while_sampling(model, got[0][0][1]["hooks"]), weights_while_sampling(model, expected[0][0][1]["hooks"]))
+
+
+def positive_and_negative_predictions(model, positive, negative):
+    predictions = []
+    model = model.clone()
+    model.set_model_sampler_post_cfg_function(lambda args: predictions.append(torch.stack([args["cond_denoised"], args["uncond_denoised"]])) or args["denoised"])
+    sampled(model, 1, positive, negative)
+    prediction, = predictions
+    return prediction
+
+
+LATENT_COLUMNS, MASK_PIXELS_OF_A_LATENT_PIXEL = 16, 8
+
+
+def mask_of_latent_columns(start, stop):
+    side = MASK_PIXELS_OF_A_LATENT_PIXEL * LATENT_COLUMNS
+    return columns((MASK_PIXELS_OF_A_LATENT_PIXEL * start, MASK_PIXELS_OF_A_LATENT_PIXEL * stop, 1.0), width=side, height=side)
+
+
+@pytest.mark.parametrize("left_end,right_start", [(8, 8), (6, 10)], ids=["the regions cover the picture", "a part no region covers"])
+def test_one_sampling_gives_each_wildcard_region_and_the_uncovered_part_what_a_sampling_of_the_whole_picture_with_its_loras_and_prompts_gives_it(pack, region_of_text, tmp_path, monkeypatch, left_end, right_start):
+    import nodes
+    model, clip = small_flux1([2, 2, 2], "double"), small_clip()
+    left_lora, right_lora = image_attention_lora(model), image_attention_lora(model)
+    saved_lora(pack, left_lora, tmp_path, monkeypatch)
+    safetensors.torch.save_file(right_lora, str(tmp_path / "unit-other.safetensors"))
+    prompts = {"a fox": prompt_filled_with(0.3), "a cat": prompt_filled_with(0.6)}
+    monkeypatch.setattr(nodes.CLIPTextEncode, "encode", lambda self, clip, text: (prompts[text],))
+    left_alone = positive_and_negative_predictions(load_loras(model, (left_lora, 0.8)), prompts["a fox"], NEGATIVE_PROMPT)
+    right_alone = positive_and_negative_predictions(load_loras(model, (right_lora, 0.5)), prompts["a cat"], NEGATIVE_PROMPT)
+    plain_alone = positive_and_negative_predictions(model, PLAIN_PROMPT, NEGATIVE_PROMPT)
+    for one, other in itertools.combinations((left_alone, right_alone, plain_alone), 2):
+        assert ((one - other).abs().mean(dim=(1, 2, 3, 4)) > 0.05).all()
+
+    left = region_of_text(model, clip, "a fox <lora:unit-tiny:0.8>", mask_of_latent_columns(0, left_end))
+    right = region_of_text(model, clip, "a cat <lora:unit-other:0.5>", mask_of_latent_columns(right_start, LATENT_COLUMNS))
+    applied = pack.regional_nodes.ApplyRegionalAdapters.doit(model, PLAIN_PROMPT, NEGATIVE_PROMPT, regional_adapter1=left, regional_adapter2=right)
+    for _ in range(2):
+        together = positive_and_negative_predictions(*applied)
+        torch.testing.assert_close(together[..., :left_end], left_alone[..., :left_end])
+        torch.testing.assert_close(together[..., left_end:right_start], plain_alone[..., left_end:right_start])
+        torch.testing.assert_close(together[..., right_start:], right_alone[..., right_start:])
+        torch.testing.assert_close(positive_and_negative_predictions(applied[0], PLAIN_PROMPT, NEGATIVE_PROMPT), plain_alone)
+
+
+def test_one_sampling_gives_a_lora_region_its_loras_on_the_whole_negative_prompt_next_to_an_entry_whose_negative_prompt_has_no_mask(pack):
+    model = small_flux1([2, 2, 2], "double")
+    lora = image_attention_lora(model)
+    lora_model = load_loras(model, (lora, 0.8))
+    lora_prompt, face_prompt, face_negative = prompt_filled_with(0.3), prompt_filled_with(0.6), prompt_filled_with(-0.4)
+    lora_alone = positive_and_negative_predictions(lora_model, lora_prompt, NEGATIVE_PROMPT)
+    face_alone = positive_and_negative_predictions(model, face_prompt, face_negative)
+    plain_alone = positive_and_negative_predictions(model, PLAIN_PROMPT, NEGATIVE_PROMPT)
+    for one, other in itertools.combinations((lora_alone, face_alone, plain_alone), 2):
+        assert ((one - other).abs().mean(dim=(1, 2, 3, 4)) > 0.05).all()
+
+    face_mask = mask_of_latent_columns(10, LATENT_COLUMNS)
+    entry_with_a_negative_prompt_without_a_mask = pack.regional_nodes.RegionalAdapter(
+        face_mask, region_conditioning=lambda positive, negative: (face_prompt, face_negative))
+    lora_entry = region_with_a_lora(pack, lora, 0.8, lora_prompt, mask_of_latent_columns(0, 6))
+    together = positive_and_negative_predictions(*pack.regional_nodes.ApplyRegionalAdapters.doit(model, PLAIN_PROMPT, NEGATIVE_PROMPT, regional_adapter1=lora_entry, regional_adapter2=entry_with_a_negative_prompt_without_a_mask))
+    torch.testing.assert_close(together[..., :6], lora_alone[..., :6])
+    torch.testing.assert_close(together[..., 6:10], plain_alone[..., 6:10])
+    torch.testing.assert_close(together[..., 10:], face_alone[..., 10:])
+
+
+@pytest.mark.parametrize("redux_mask", [mask_of_latent_columns(0, 8), None], ids=["the mask of the region", "no mask"])
+def test_one_sampling_gives_a_lora_region_with_its_own_prompt_the_look_of_a_redux_reference(pack, redux_mask):
+    model = small_flux1([2, 2, 2], "double")
+    lora = image_attention_lora(model)
+    lora_model = load_loras(model, (lora, 0.8))
+    lora_prompt = prompt_filled_with(0.3)
+    tokens = torch.randn(1, 4, 8) * 3
+    redux_pipe = pack.regional_adapters.ReduxModels(SimpleNamespace(get_cond=lambda output: tokens), ClipVisionStandIn())
+    redux_entry = redux_pipe.entry(torch.zeros(1, 8, 8, 3), redux_mask, 1.0, 0.0, 1.0)
+    lora_entry = region_with_a_lora(pack, lora, 0.8, lora_prompt, mask_of_latent_columns(0, 8))
+
+    _, prompt_with_the_reference, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(lora_model, lora_prompt, regional_adapter1=redux_entry)
+    expected = positive_and_negative_predictions(lora_model, prompt_with_the_reference, NEGATIVE_PROMPT)[..., :8]
+    without_the_reference = positive_and_negative_predictions(lora_model, lora_prompt, NEGATIVE_PROMPT)[..., :8]
+    assert (expected - without_the_reference)[0].abs().mean() > 0.05
+    for entries in ((lora_entry, redux_entry), (redux_entry, lora_entry)):
+        applied = pack.regional_nodes.ApplyRegionalAdapters.doit(model, PLAIN_PROMPT, NEGATIVE_PROMPT, regional_adapter1=entries[0], regional_adapter2=entries[1])
+        torch.testing.assert_close(positive_and_negative_predictions(*applied)[..., :8], expected)
+
+
+def small_sdxl():
+    return small_model("SDXL", image_size=32, use_spatial_transformer=True, legacy=False, in_channels=4, out_channels=4, model_channels=32, num_res_blocks=[2, 2, 2],
+                       transformer_depth=[0, 0, 1, 1, 1, 1], channel_mult=[1, 2, 4], transformer_depth_middle=1, use_linear_in_transformer=True, context_dim=8,
+                       num_head_channels=16, transformer_depth_output=[0, 0, 0, 1, 1, 1, 1, 1, 1], use_temporal_attention=False, use_temporal_resblock=False,
+                       num_classes="sequential", adm_in_channels=8 + 1536)
+
+
+def small_pulid_sdxl(pack, monkeypatch):
+    base, wide = small_sdxl(), [("input", 7), ("input", 8), ("output", 0), ("output", 1), ("output", 2)]
+    models, face = torch.nn.Module(), (torch.randn(1, 8, 4), torch.randn(1, 8, 4))
+    models.ip_layers = torch.nn.Module()
+    models.ip_layers.to_kvs = torch.nn.ModuleDict({f"{2 * number + 1}_to_{name}_ip": torch.nn.Linear(4, 128 if key[:2] in wide else 64, bias=False)
+                                                   for number, key in enumerate(SDXL_CROSS_ATTENTIONS) for name in ("k", "v")})
+    monkeypatch.setattr(pack.regional_adapters, "pulid_embeds", lambda models, image: face)
+    return base, pack.regional_adapters.PulidModels(on_the_cpu(with_random_weights(models)), "EVA_CLIP", face_analysis())
+
+
+ADAPTERS_OF_SEVERAL_BLOCKS = {
+    "PuLID FLUX": lambda pack, tmp_path, monkeypatch: small_pulid_flux(pack, monkeypatch, "double and single"),
+    "FLUX.1 InstantX": lambda pack, tmp_path, monkeypatch: small_flux1_instantx(pack, tmp_path, "double and single"),
+    "FLUX.1 XLabs": lambda pack, tmp_path, monkeypatch: small_flux1_xlabs(pack, "double and single"),
+    "SD3.5 InstantX": lambda pack, tmp_path, monkeypatch: small_sd35_instantx(pack, 2),
+    "PuLID": lambda pack, tmp_path, monkeypatch: small_pulid_sdxl(pack, monkeypatch),
+    "IPAdapter Plus": lambda pack, tmp_path, monkeypatch: (small_sdxl(), STACKING_KINDS["IPAdapter Plus"](pack)),
+    "InstantID": lambda pack, tmp_path, monkeypatch: (small_sdxl(), STACKING_KINDS["InstantID"](pack)),
+}
+KINDS_THAT_REPLACE_BLOCKS = [kind for kind in ADAPTERS_OF_SEVERAL_BLOCKS if kind != "FLUX.1 InstantX"]
+LEFT_COLUMNS, RIGHT_COLUMNS = mask_of_latent_columns(0, 6), mask_of_latent_columns(10, LATENT_COLUMNS)
+
+
+@pytest.fixture
+def small_adapter(pack, stacking_nodes, tmp_path, monkeypatch):
+    return lambda kind: ADAPTERS_OF_SEVERAL_BLOCKS[kind](pack, tmp_path, monkeypatch)
+
+
+def entry_with(pack, pipe, weight, mask=None):
+    return regional(pack, pipe, weight, image=torch.full((1, 8, 8, 3), weight), mask=mask)
+
+
+def apply_entries(pack, model, adapter_scope, *entries, positive=PLAIN_PROMPT, negative=NEGATIVE_PROMPT):
+    return pack.regional_nodes.ApplyRegionalAdapters.doit(model, positive, negative, adapter_scope=adapter_scope, **{f"regional_adapter{i}": entry for i, entry in enumerate(entries, 1)})
+
+
+def model_with(pack, model, *entries):
+    return apply_entries(pack, model, "model", *entries)[0]
+
+
+def model_calls(model, positive=PLAIN_PROMPT, negative=NEGATIVE_PROMPT):
+    outputs = []
+    handle = model.model.diffusion_model.register_forward_hook(lambda module, inputs, output: outputs.append(output.clone()))
+    sampled(model, 1, positive, negative)
+    handle.remove()
+    return outputs
+
+
+def same_output(one, other):
+    return one.shape == other.shape and (one - other).abs().max().item() < 1e-3
+
+
+def assert_each_call_once(got, expected):
+    assert len(got) == len(expected)
+    for call in expected:
+        assert sum(same_output(call, other) for other in got) == 1
+
+
+@pytest.mark.parametrize("kind", list(ADAPTERS_OF_SEVERAL_BLOCKS))
+def test_the_models_of_several_blocks_tell_an_adapter_in_its_mask_from_one_over_the_whole_picture_inside_the_mask(pack, small_adapter, kind):
+    base, pipe = small_adapter(kind)
+    in_its_mask, over_the_whole_picture = (positive_and_negative_predictions(model_with(pack, base, entry), PLAIN_PROMPT, NEGATIVE_PROMPT)
+                                           for entry in (entry_with(pack, pipe, 1.0, LEFT_COLUMNS), entry_with(pack, pipe, 1.0)))
+    assert ((in_its_mask - over_the_whole_picture)[..., :6].abs().mean(dim=(1, 2, 3, 4)) > 1e-3).all()
+
+
+@pytest.mark.parametrize("kind", list(ADAPTERS_OF_SEVERAL_BLOCKS))
+def test_with_adapter_scope_region_an_adapter_is_on_the_model_in_the_call_of_its_own_region_only_and_in_its_mask_there(pack, small_adapter, kind):
+    base, pipe = small_adapter(kind)
+    entries = entry_with(pack, pipe, 1.0, LEFT_COLUMNS), entry_with(pack, pipe, 0.5, RIGHT_COLUMNS)
+    (left,), (right,), (plain,) = (model_calls(model) for model in (*(model_with(pack, base, entry) for entry in entries), base))
+    model, positive, negative = apply_entries(pack, base, "region", *entries)
+    assert_each_call_once(model_calls(model, positive, negative), [left, right, plain])
+    assert_each_call_once(model_calls(model), [plain])
+
+
+@pytest.mark.parametrize("kind", list(ADAPTERS_OF_SEVERAL_BLOCKS))
+def test_with_adapter_scope_model_every_adapter_is_on_the_model_in_every_call(pack, small_adapter, kind):
+    base, pipe = small_adapter(kind)
+    left, right = entry_with(pack, pipe, 1.0, LEFT_COLUMNS), entry_with(pack, pipe, 0.5, RIGHT_COLUMNS)
+    with_left = model_with(pack, base, left)
+    (with_both,), (with_one,) = (model_calls(model) for model in (model_with(pack, with_left, right), with_left))
+    assert not same_output(with_both, with_one)
+    rows = torch.cat(model_calls(*apply_entries(pack, base, "model", left, right)))
+    assert all(any(same_output(row, expected) for expected in with_both) for row in rows)
+
+
+@pytest.mark.parametrize("kind", list(ADAPTERS_OF_SEVERAL_BLOCKS))
+def test_one_sampling_gives_the_region_of_an_adapter_with_adapter_scope_region_what_the_adapter_in_its_mask_on_the_model_gives_and_the_rest_what_the_plain_model_gives(pack, small_adapter, kind):
+    base, pipe = small_adapter(kind)
+    entries = entry_with(pack, pipe, 1.0, LEFT_COLUMNS), entry_with(pack, pipe, 0.5, RIGHT_COLUMNS)
+    left, right, plain = (positive_and_negative_predictions(model, PLAIN_PROMPT, NEGATIVE_PROMPT) for model in (*(model_with(pack, base, entry) for entry in entries), base))
+    for one, other in itertools.combinations((left, right, plain), 2):
+        assert ((one - other).abs().mean(dim=(1, 2, 3, 4)) > 1e-3).all()
+    together = positive_and_negative_predictions(*apply_entries(pack, base, "region", *entries))
+    torch.testing.assert_close(together[..., :6], left[..., :6])
+    torch.testing.assert_close(together[..., 6:10], plain[..., 6:10])
+    torch.testing.assert_close(together[..., 10:], right[..., 10:])
+
+
+@pytest.mark.parametrize("kind", list(ADAPTERS_OF_SEVERAL_BLOCKS))
+def test_with_adapter_scope_region_the_effect_of_an_adapter_is_linear_in_the_value_of_its_mask(pack, small_adapter, kind):
+    base, pipe = small_adapter(kind)
+    in_the_area_of_the_mask = entry_with(pack, pipe, 1.0, mask_of_latent_columns(0, 12))
+    with_adapter, plain = (positive_and_negative_predictions(model, PLAIN_PROMPT, NEGATIVE_PROMPT) for model in (model_with(pack, base, in_the_area_of_the_mask), base))
+    assert ((with_adapter - plain)[..., :12].abs().mean(dim=(1, 2, 3, 4)) > 1e-3).all()
+    mask = 0.5 * mask_of_latent_columns(0, 8) + 0.25 * mask_of_latent_columns(8, 12)
+    together = positive_and_negative_predictions(*apply_entries(pack, base, "region", entry_with(pack, pipe, 1.0, mask)))
+    torch.testing.assert_close(together[..., :8], (with_adapter + plain)[..., :8] / 2)
+    torch.testing.assert_close(together[..., 8:12], (with_adapter + 3 * plain)[..., 8:12] / 4)
+    torch.testing.assert_close(together[..., 12:], plain[..., 12:])
+
+
+def region_with(pack, small_adapter, kind):
+    if kind == "LoRA":
+        base = small_flux1([2, 2, 2], "double")
+
+        def lora_region(strength, mask):
+            lora, prompt = image_attention_lora(base), prompt_filled_with(strength)
+            return SimpleNamespace(entry=region_with_a_lora(pack, lora, strength, prompt, mask), on_the_model=lambda model: load_loras(model, (lora, strength)), prompt=prompt)
+        return base, lora_region
+
+    base, pipe = small_adapter(kind)
+
+    def adapter_region(strength, mask):
+        entry = entry_with(pack, pipe, strength, mask)
+        return SimpleNamespace(entry=entry, on_the_model=lambda model: model_with(pack, model, entry), prompt=None)
+    return base, adapter_region
+
+
+KINDS_OF_REGIONS = [*ADAPTERS_OF_SEVERAL_BLOCKS, "LoRA"]
+
+
+def limited_by_set_mask(prompt, mask, strength=1.0, set_cond_area="default"):
+    import nodes
+    return nodes.ConditioningSetMask().append(prompt, mask, set_cond_area, strength)[0]
+
+
+@pytest.mark.parametrize("set_cond_area", ["default", "mask bounds"])
+@pytest.mark.parametrize("kind", KINDS_OF_REGIONS)
+def test_one_sampling_gives_each_region_and_the_rest_the_regional_prompts_that_lie_there(pack, small_adapter, kind, set_cond_area):
+    base, region_of = region_with(pack, small_adapter, kind)
+    left, right = region_of(1.0, LEFT_COLUMNS), region_of(0.5, RIGHT_COLUMNS)
+    fox, cat, blurry, dark = (prompt_filled_with(value) for value in (3.0, -3.0, 2.0, -2.0))
+    left_half, right_half = mask_of_latent_columns(0, 8), mask_of_latent_columns(8, 16)
+    positive, negative = (limited_by_set_mask(one, left_half, set_cond_area=set_cond_area) + limited_by_set_mask(other, right_half, set_cond_area=set_cond_area)
+                          for one, other in ((fox, cat), (blurry, dark)))
+
+    applied = apply_entries(pack, base, "region", left.entry, right.entry, positive=positive, negative=negative)
+    together = positive_and_negative_predictions(*applied)
+    parts = ((slice(0, 6), left.on_the_model(base), (left.prompt or fox, blurry), (left.prompt or cat, dark)),
+             (slice(6, 8), base, (fox, blurry), (cat, dark)), (slice(8, 10), base, (cat, dark), (fox, blurry)),
+             (slice(10, 16), right.on_the_model(base), (right.prompt or cat, dark), (right.prompt or fox, blurry)))
+    for part, model, prompts, prompts_of_the_other_half in parts:
+        expected = positive_and_negative_predictions(model, *prompts)[..., part]
+        assert (expected - positive_and_negative_predictions(model, *prompts_of_the_other_half)[..., part])[1].abs().max() > 0.02
+        assert same_output(together[..., part], expected)
+    assert sum(len(call) for call in model_calls(*applied)) == sum(len(prompts) for _, _, prompts, _ in parts)
+
+
+def cut_to_halves(left, right, unit="percentages"):
+    import nodes
+    set_area, width, height = {"pixels": (nodes.ConditioningSetArea, 64, 128), "percentages": (nodes.ConditioningSetAreaPercentage, 0.5, 1.0)}[unit]
+    return [item for prompt, x in ((left, 0), (right, width)) for item in set_area().append(prompt, width, height, x, 0, 1.0)[0]]
+
+
+@pytest.mark.parametrize("unit", ["pixels", "percentages"])
+@pytest.mark.parametrize("kind", list(ADAPTERS_OF_SEVERAL_BLOCKS))
+def test_one_sampling_of_prompts_cut_to_areas_gives_the_region_of_an_adapter_what_the_adapter_gives_each_cut_by_the_value_of_the_mask_and_the_rest_what_the_plain_model_gives(pack, small_adapter, kind, unit):
+    base, pipe = small_adapter(kind)
+    fox, cat, blurry, dark = (prompt_filled_with(value) for value in (3.0, -3.0, 2.0, -2.0))
+    positive, negative = cut_to_halves(fox, cat, unit), cut_to_halves(blurry, dark, unit)
+    with_adapter, plain = (positive_and_negative_predictions(model, positive, negative) for model in (model_with(pack, base, entry_with(pack, pipe, 1.0)), base))
+    for part in (slice(4, 8), slice(8, 12)):
+        assert ((with_adapter - plain)[..., part].abs().mean(dim=(1, 2, 3, 4)) > 1e-3).all()
+
+    across_both_halves = entry_with(pack, pipe, 1.0, mask_of_latent_columns(4, 8) + 0.5 * mask_of_latent_columns(8, 12))
+    together = positive_and_negative_predictions(*apply_entries(pack, base, "region", across_both_halves, positive=positive, negative=negative))
+    torch.testing.assert_close(together[..., 4:8], with_adapter[..., 4:8])
+    torch.testing.assert_close(together[..., 8:12], (with_adapter + plain)[..., 8:12] / 2)
+    for part in (slice(0, 4), slice(12, 16)):
+        torch.testing.assert_close(together[..., part], plain[..., part])
+
+
+@pytest.mark.parametrize("kind", list(ADAPTERS_OF_SEVERAL_BLOCKS))
+def test_a_region_of_prompts_with_and_without_an_area_has_the_adapter_in_its_mask_on_the_whole_picture_and_over_each_cut_in_one_model_call_each(pack, small_adapter, kind):
+    base, pipe = small_adapter(kind)
+    fox, cat, blurry, dark = (prompt_filled_with(value) for value in (3.0, -3.0, 2.0, -2.0))
+    middle = entry_with(pack, pipe, 1.0, mask_of_latent_columns(4, 12))
+    whole, cut = (PLAIN_PROMPT, NEGATIVE_PROMPT), (cut_to_halves(fox, cat), cut_to_halves(blurry, dark))
+    in_its_mask, over_each_cut, plain, plain_cuts = (positive_and_negative_predictions(model, *prompts) for model, prompts in (
+        (model_with(pack, base, middle), whole), (model_with(pack, base, entry_with(pack, pipe, 1.0)), cut), (base, whole), (base, cut)))
+
+    positive, negative = (without_an_area + with_an_area for without_an_area, with_an_area in zip(whole, cut))
+    applied = apply_entries(pack, base, "region", middle, positive=positive, negative=negative)
+    together = positive_and_negative_predictions(*applied)
+    torch.testing.assert_close(together[..., 4:12], (in_its_mask + over_each_cut)[..., 4:12] / 2)
+    for part in (slice(0, 4), slice(12, 16)):
+        torch.testing.assert_close(together[..., part], (plain + plain_cuts)[..., part] / 2)
+    assert len(model_calls(*applied)) == 4
+
+
+def test_the_copies_of_a_region_and_of_the_rest_keep_the_strengths_of_masks_of_another_size_than_the_region(pack, small_adapter):
+    base, pipe = small_adapter("FLUX.1 InstantX")
+    left = entry_with(pack, pipe, 1.0, LEFT_COLUMNS)
+    fox, cat = prompt_filled_with(0.3), prompt_filled_with(0.6)
+    positive = limited_by_set_mask(fox, columns((0, 64, 1.0), width=64, height=64)) + limited_by_set_mask(cat, columns((0, 256, 1.0), width=256, height=256), strength=0.25)
+    together = positive_and_negative_predictions(*apply_entries(pack, base, "region", left, positive=positive))
+    for part, model in ((slice(0, 6), model_with(pack, base, left)), (slice(6, 16), base)):
+        with_fox, with_cat = (positive_and_negative_predictions(model, prompt, NEGATIVE_PROMPT)[..., part] for prompt in (fox, cat))
+        assert (with_fox - with_cat)[0].abs().mean() > 0.05
+        torch.testing.assert_close(together[..., part], (with_fox + 0.25 * with_cat) / 1.25)
+
+
+def one_after_the_other(pack, base, first, second):
+    model, positive, negative = apply_entries(pack, base, "region", first)
+    return apply_entries(pack, model, "region", second, positive=positive, negative=negative)
+
+
+@pytest.mark.parametrize("kind", KINDS_OF_REGIONS)
+def test_a_second_apply_regional_adapters_on_the_prompts_of_the_first_gives_regions_that_do_not_overlap_what_one_node_gives_them(pack, small_adapter, kind):
+    base, region_of = region_with(pack, small_adapter, kind)
+    left, right = region_of(1.0, LEFT_COLUMNS).entry, region_of(0.5, RIGHT_COLUMNS).entry
+    one_node, two_nodes = apply_entries(pack, base, "region", left, right), one_after_the_other(pack, base, left, right)
+    torch.testing.assert_close(positive_and_negative_predictions(*two_nodes), positive_and_negative_predictions(*one_node))
+    assert len(model_calls(*two_nodes)) == len(model_calls(*one_node)) == 3
+
+
+@pytest.mark.parametrize("kind", KINDS_OF_REGIONS)
+def test_where_two_regions_overlap_one_node_averages_them_and_a_second_node_puts_its_region_on_the_first(pack, small_adapter, kind):
+    base, region_of = region_with(pack, small_adapter, kind)
+    left, right = region_of(1.0, mask_of_latent_columns(0, 10)), region_of(0.5, mask_of_latent_columns(6, 16))
+    with_left, with_right, with_both = (positive_and_negative_predictions(model, prompt or PLAIN_PROMPT, NEGATIVE_PROMPT)[..., 6:10] for model, prompt in (
+        (left.on_the_model(base), left.prompt), (right.on_the_model(base), right.prompt), (right.on_the_model(left.on_the_model(base)), right.prompt)))
+    for one, other in itertools.combinations((with_left, with_right, with_both), 2):
+        assert ((one - other).abs().mean(dim=(1, 2, 3, 4)) > 1e-3).all()
+    averaged, on_top = (positive_and_negative_predictions(*applied)[..., 6:10]
+                        for applied in (apply_entries(pack, base, "region", left.entry, right.entry), one_after_the_other(pack, base, left.entry, right.entry)))
+    torch.testing.assert_close(averaged, (with_left + with_right) / 2)
+    if kind in KINDS_THAT_REPLACE_BLOCKS:
+        torch.testing.assert_close(on_top, with_right)
+    elif kind == "LoRA":
+        (positive_with_right, _), (_, negative_with_both) = with_right, with_both
+        torch.testing.assert_close(on_top, torch.stack([positive_with_right, negative_with_both]))
+    else:
+        torch.testing.assert_close(on_top, with_both)
+
+
+@pytest.mark.parametrize("adapter_scope", ["model", "region"])
+def test_a_lora_region_has_its_loras_on_the_model_in_its_own_call_only_next_to_an_adapter_region(pack, small_adapter, adapter_scope):
+    base, pipe = small_adapter("FLUX.1 InstantX")
+    lora, lora_prompt = image_attention_lora(base), prompt_filled_with(0.3)
+    lora_entry, adapter_entry = region_with_a_lora(pack, lora, 0.8, lora_prompt, LEFT_COLUMNS), entry_with(pack, pipe, 1.0, RIGHT_COLUMNS)
+    if adapter_scope == "region":
+        expected = [(load_loras(base, (lora, 0.8)), lora_prompt), (model_with(pack, base, adapter_entry), PLAIN_PROMPT), (base, PLAIN_PROMPT)]
+    else:
+        with_adapter = model_with(pack, base, adapter_entry)
+        expected = [(load_loras(with_adapter, (lora, 0.8)), lora_prompt), (with_adapter, PLAIN_PROMPT)]
+    expected = [call for model, prompt in expected for call in model_calls(model, prompt)]
+    for entries in ((lora_entry, adapter_entry), (adapter_entry, lora_entry)):
+        assert_each_call_once(model_calls(*apply_entries(pack, base, adapter_scope, *entries)), expected)
+
+
+def test_with_adapter_scope_region_an_adapter_without_a_mask_stays_on_the_model_and_the_call_of_a_region_has_both(pack, small_adapter):
+    base, pipe = small_adapter("FLUX.1 InstantX")
+    everywhere, left = entry_with(pack, pipe, 0.5), entry_with(pack, pipe, 1.0, LEFT_COLUMNS)
+    with_everywhere = model_with(pack, base, everywhere)
+    (everywhere_call,), (both_call,) = (model_calls(model) for model in (with_everywhere, model_with(pack, with_everywhere, left)))
+    for entries in ((everywhere, left), (left, everywhere)):
+        model, positive, negative = apply_entries(pack, base, "region", *entries)
+        assert_each_call_once(model_calls(model), [everywhere_call])
+        assert_each_call_once(model_calls(model, positive, negative), [both_call, everywhere_call])
+
+
+def test_with_adapter_scope_region_a_wrapper_and_a_patch_that_the_model_already_has_run_once_in_each_model_call(pack, small_adapter):
+    from comfy.patcher_extension import WrappersMP
+    base, pipe = small_adapter("FLUX.1 InstantX")
+    ran = []
+
+    def wrapper(executor, *args, **kwargs):
+        ran.append("wrapper")
+        return executor(*args, **kwargs)
+
+    def patch(args):
+        ran.append("patch")
+        return args
+
+    base.add_wrapper(WrappersMP.DIFFUSION_MODEL, wrapper)
+    base.set_model_post_input_patch(patch)
+    calls = model_calls(*apply_entries(pack, base, "region", entry_with(pack, pipe, 1.0, LEFT_COLUMNS), entry_with(pack, pipe, 0.5, RIGHT_COLUMNS)))
+    assert len(calls) == 3 and ran == ["wrapper", "patch"] * 3
+
+
+@pytest.mark.parametrize("kind,kind_on_the_model", [(kind, kind) for kind in KINDS_THAT_REPLACE_BLOCKS]
+                         + [("PuLID", "IPAdapter Plus"), ("PuLID FLUX", "FLUX.1 XLabs")])
+def test_with_adapter_scope_region_an_entry_whose_blocks_the_model_already_replaces_is_named_and_the_given_model_stays_as_it_was(pack, small_adapter, kind, kind_on_the_model):
+    base, pipe = small_adapter(kind)
+    pipe_on_the_model = pipe if kind_on_the_model == kind else small_adapter(kind_on_the_model)[1]
+    everywhere, left = entry_with(pack, pipe_on_the_model, 1.0), entry_with(pack, pipe, 0.5, LEFT_COLUMNS)
+    given = model_with(pack, base, everywhere)
+    before = model_calls(given)
+    message = " cannot run in its region only, because the MODEL already replaces blocks that this adapter replaces, by an adapter from a node before this one or by an entry without a mask"
+    with pytest.raises(Exception, match="regional_adapter1" + message):
+        apply_entries(pack, given, "region", left)
+    assert_each_call_once(model_calls(given), before)
+    for name, entries in (("regional_adapter1", (left, everywhere)), ("regional_adapter2", (everywhere, left))):
+        with pytest.raises(Exception, match=name + message):
+            apply_entries(pack, base, "region", *entries)
+
+
+def test_with_adapter_scope_region_an_adapter_runs_on_a_model_that_replaces_another_block(pack, small_adapter):
+    base, pipe = small_adapter("IPAdapter Plus")
+    base.set_model_attn2_replace(StackedPatch(0.3), "input", 5, 0)
+    left = entry_with(pack, pipe, 1.0, LEFT_COLUMNS)
+    expected = [call for model in (model_with(pack, base, left), base) for call in model_calls(model)]
+    assert_each_call_once(model_calls(*apply_entries(pack, base, "region", left)), expected)
+
+
+@pytest.mark.parametrize("positive,negative", [(None, None), (PLAIN_PROMPT, None), (None, NEGATIVE_PROMPT)])
+def test_with_adapter_scope_region_an_adapter_with_a_mask_is_named_when_a_prompt_is_not_linked(pack, small_adapter, positive, negative):
+    base, pipe = small_adapter("IPAdapter Plus")
+    entries = pack.regional_nodes.RegionalAdapter(None), entry_with(pack, pipe, 1.0, LEFT_COLUMNS)
+    message = "regional_adapter2 needs `positive` and `negative` linked, because with `adapter_scope` region the prompts carry its adapter"
+    with pytest.raises(Exception, match=message):
+        apply_entries(pack, base, "region", *entries, positive=positive, negative=negative)
+    model, *prompts = apply_entries(pack, base, "model", *entries, positive=positive, negative=negative)
+    assert weights(model) == [1.0] and prompts == [positive, negative]
+
+
+@pytest.mark.parametrize("adapter_scope", ["model", "region"])
+@pytest.mark.parametrize("kind,model_of", [("PuLID FLUX", lambda pipe: pipe.pulid), ("SD3.5 InstantX", lambda pipe: pipe.kind_pipe.patcher), ("PuLID", lambda pipe: pipe.pulid)],
+                         ids=["PuLID FLUX", "SD3.5 InstantX", "PuLID"])
+def test_sampling_loads_the_model_that_the_patches_of_an_adapter_run(pack, small_adapter, kind, model_of, adapter_scope):
+    import comfy.model_management
+    base, pipe = small_adapter(kind)
+    model, positive, negative = apply_entries(pack, base, adapter_scope, entry_with(pack, pipe, 1.0, LEFT_COLUMNS))
+    comfy.model_management.unload_all_models()
+    assert model_of(pipe) not in comfy.model_management.loaded_models()
+    sampled(model, 1, positive, negative)
+    assert model_of(pipe) in comfy.model_management.loaded_models()
+
+
+def test_with_adapter_scope_region_the_copies_that_an_entry_makes_of_the_prompts_carry_its_adapter_together(pack):
+    entry = pack.regional_nodes.RegionalAdapter(LEFT_HALF, apply_model=lambda model, mask: stacking_apply(model, 1.0, mask),
+                                                region_conditioning=region(pack, "face", LEFT_HALF).region_conditioning)
+    _, *prompts = apply_entries(pack, model_patcher(), "region", entry)
+    (_, positive), (_, negative) = (conditioning[0] for conditioning in prompts)
+    assert positive["region"] == negative["region"] == "face" and torch.equal(positive["mask"], LEFT_HALF) and torch.equal(negative["mask"], LEFT_HALF)
+    assert positive["hooks"] is negative["hooks"]
+    for conditioning in prompts:
+        (_, rest), = conditioning[1:]
+        assert "region" not in rest and "hooks" not in rest and torch.equal(rest["mask"], RIGHT_HALF)
+
+
+def test_with_adapter_scope_region_a_pulid_entry_that_finds_no_face_to_align_takes_no_model_call_of_its_own_next_to_another_adapter(pack, small_adapter, monkeypatch):
+    base, pipe = small_adapter("PuLID")
+    monkeypatch.setattr(pack.regional_adapters, "pulid_embeds", lambda models, image: None)
+    entries = entry_with(pack, pipe, 1.0, LEFT_COLUMNS), entry_with(pack, STACKING_KINDS["IPAdapter Plus"](pack), 0.5, RIGHT_COLUMNS)
+    assert len(model_calls(*apply_entries(pack, base, "region", *entries))) == 2

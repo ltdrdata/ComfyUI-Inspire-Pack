@@ -124,7 +124,7 @@ def export_workflow(ui, path):
     download.value.save_as(path)
 
 
-def assert_catalog(ui, expected):
+def assert_catalog(ui, expected, accept_gained=False):
     actual_nodes = ui.app.evaluate("""app => app.graph._nodes.map(node =>
         ({id: String(node.id), type: node.type}))""")
     assert actual_nodes == [{"id": node["id"], "type": node["type"]} for node in expected]
@@ -133,18 +133,19 @@ def assert_catalog(ui, expected):
     for node in expected:
         show_node(ui, node["id"])
         state = widget_state(ui, node["id"])
+        compared = state | {"widgets": state["widgets"][:len(node["widgets"])]} if accept_gained else state
         # Python considers True == 1 and False == 0; JSON preserves that distinction.
-        assert json.dumps(state, sort_keys=True) == json.dumps(node, sort_keys=True), (
+        assert json.dumps(compared, sort_keys=True) == json.dumps(node, sort_keys=True), (
             f"Widget mismatch for {node['type']}: {state['widgets']} != {node['widgets']}")
         actual.append(state)
     return actual
 
 
-def check_catalog_load(ui, workflow, expected, restore_by_name):
+def check_catalog_load(ui, workflow, expected, restore_by_name, accept_gained=False):
     response = ui.page.request.get(f"{ui.base_url}/impact/wildcards/list/loaded")
     assert response.ok, (
         f"The catalog requires the Impact Pack on the test server (HTTP {response.status} for its wildcard list): "
-        "the wildcard dropdown of Wildcard Encode (Inspire) and Make Basic Pipe (Inspire) shows the cache mode of that pack.")
+        "the wildcard dropdown of the wildcard encode nodes and Make Basic Pipe (Inspire) shows the cache mode of that pack.")
     assert response.json()["on_demand_mode"] is False, (
         "Catalog requires Full Cache mode of the Impact Pack's wildcards: the trusted snapshot holds the label "
         "`Select Wildcard 🟢 Full Cache`. Keep the trusted workflow and snapshot unchanged.")
@@ -159,25 +160,32 @@ def check_catalog_load(ui, workflow, expected, restore_by_name):
     setting(ui, "Restore widget values", "Comfy.Workflow.NamedValuesRestore", restore_by_name)
     ui.new_workflow()
     ui.load_workflow(workflow, len(expected), check_node_errors=False)
-    return assert_catalog(ui, expected)
+    return assert_catalog(ui, expected, accept_gained)
+
+
+def trusted_catalog_with_the_widgets_both_modes_gain(ui, trusted):
+    nodes = check_catalog_load(ui, WORKFLOW, trusted, restore_by_name=False, accept_gained=True)
+    check_catalog_load(ui, WORKFLOW, nodes, restore_by_name=True)
+    return nodes
 
 
 def record_catalog(args):
     baseline = json.loads(WIDGETS.read_text())
     assert WORKFLOW.is_file(), f"Restore the trusted workflow: {WORKFLOW}"
-    nodes = baseline["nodes"].copy()
-    existing_types = {node["type"] for node in nodes}
+    existing_types = {node["type"] for node in baseline["nodes"]}
     with browser_session(args) as ui:
         ui.page.keyboard.press("Escape")
         definitions = node_definitions(ui)
         types = registered_types()
         assert existing_types <= definitions.keys(), "Existing catalog nodes are no longer registered"
-        for restore_by_name in (False, True):
-            check_catalog_load(ui, WORKFLOW, nodes, restore_by_name)
+        nodes = trusted_catalog_with_the_widgets_both_modes_gain(ui, baseline["nodes"])
         print("Existing catalog matches the trusted baseline in both restoration modes", flush=True)
+        for node, trusted in zip(nodes, baseline["nodes"]):
+            if gained := node["widgets"][len(trusted["widgets"]):]:
+                print(f"Gained by {node['type']}: {json.dumps(gained, ensure_ascii=False)}", flush=True)
         additions = [node_type for node_type in types if node_type not in existing_types]
-        if not additions:
-            print("No new node types; fixture files were not changed", flush=True)
+        if not additions and nodes == baseline["nodes"]:
+            print("No new node types or widgets; fixture files were not changed", flush=True)
             return
         setting(ui, "deprecated", "Comfy.Node.ShowDeprecated", True)
         for index, node_type in enumerate(additions, start=len(nodes)):
@@ -238,12 +246,39 @@ def test_all_widgets_survive_native_workflow_load(ui, restore_by_name):
     (args.artifacts / "loaded-widgets.json").write_text(json.dumps(actual, indent=2) + "\n")
 
 
+def extend_frontend(monkeypatch, node_type, node_created):
+    new_page = BrowserContext.new_page
+
+    def extended_page(context):
+        page = new_page(context)
+
+        def serve(route):
+            response = route.fetch()
+            script = """
+app.registerExtension({
+    name: 'inspire.catalog.changedNodeTest',
+    nodeCreated(node) {
+        if (node.comfyClass !== 'NODE_TYPE') return;
+        NODE_CREATED
+    }
+});
+""".replace("NODE_TYPE", node_type).replace("NODE_CREATED", node_created)
+            route.fulfill(response=response, body=response.text() + script)
+
+        page.route("**/extensions/*/inspire-pack.js", serve)
+        return page
+
+    monkeypatch.setattr(BrowserContext, "new_page", extended_page)
+
+
 @pytest.mark.parametrize("mutation", [
     "this.widgets[0].name = 'start_broken';",
     "[this.widgets[0], this.widgets[3]] = [this.widgets[3], this.widgets[0]];",
     "this.widgets[0].value = 0.5;",
     "this.widgets[4].value = 1;",
-], ids=["name", "order", "value", "value_type"])
+    "this.addWidget('number', 'gained', 3, () => {}); this.widgets.unshift(this.widgets.pop());",
+    "this.addWidget('toggle', 'gained', app.ui.settings.getSettingValue('Comfy.Workflow.NamedValuesRestore'), () => {});",
+], ids=["name", "order", "value", "value_type", "inserted", "gained_value_by_mode"])
 def test_recorder_preserves_trusted_fixtures_on_failure(browser_args, tmp_path, monkeypatch, mutation):
     workflow_bytes, snapshot_bytes = WORKFLOW.read_bytes(), WIDGETS.read_bytes()
     workflow, snapshot = tmp_path / WORKFLOW.name, tmp_path / WIDGETS.name
@@ -251,33 +286,14 @@ def test_recorder_preserves_trusted_fixtures_on_failure(browser_args, tmp_path, 
     snapshot.write_bytes(snapshot_bytes)
     monkeypatch.setitem(globals(), "WORKFLOW", workflow)
     monkeypatch.setitem(globals(), "WIDGETS", snapshot)
-    new_page = BrowserContext.new_page
-
-    def broken_frontend(context):
-        page = new_page(context)
-
-        def serve(route):
-            response = route.fetch()
-            script = """
-app.registerExtension({
-    name: 'inspire.catalog.corruptionTest',
-    nodeCreated(node) {
-        if (node.comfyClass !== 'FloatRange //Inspire') return;
+    extend_frontend(monkeypatch, "FloatRange //Inspire", """
         const configure = node.onConfigure;
         node.onConfigure = function(...args) {
             const result = configure?.apply(this, args);
             MUTATION
             return result;
         };
-    }
-});
-""".replace("MUTATION", mutation)
-            route.fulfill(response=response, body=response.text() + script)
-
-        page.route("**/extensions/*/inspire-pack.js", serve)
-        return page
-
-    monkeypatch.setattr(BrowserContext, "new_page", broken_frontend)
+""".replace("MUTATION", mutation))
     with pytest.raises(AssertionError, match="Widget mismatch for FloatRange //Inspire"):
         record_catalog(browser_args)
     assert workflow.read_bytes() == workflow_bytes
@@ -285,8 +301,7 @@ app.registerExtension({
     assert not (browser_args.artifacts / "candidate-workflow.json").exists()
 
 
-@pytest.mark.parametrize("failure", [None, "pageerror", "trace"], ids=["success", "pageerror", "trace"])
-def test_recorder_publishes_only_after_successful_session(browser_args, tmp_path, monkeypatch, failure):
+def one_node_catalog(browser_args, tmp_path, monkeypatch, registered):
     baseline = json.loads(WIDGETS.read_text())
     expected = next(node for node in baseline["nodes"] if node["type"] == "SelectNthMask //Inspire").copy()
     workflow, snapshot = tmp_path / WORKFLOW.name, tmp_path / WIDGETS.name
@@ -301,12 +316,30 @@ def test_recorder_publishes_only_after_successful_session(browser_args, tmp_path
         export_workflow(browser, workflow)
         tracing_type = type(browser.page.context.tracing)
     snapshot.write_text(json.dumps(baseline | {"nodes": [expected]}))
-    workflow_bytes, snapshot_bytes = workflow.read_bytes(), snapshot.read_bytes()
     monkeypatch.setitem(globals(), "WORKFLOW", workflow)
     monkeypatch.setitem(globals(), "WIDGETS", snapshot)
-    definitions = {name: definitions[name] for name in ("SelectNthMask //Inspire", "ListCounter //Inspire")}
+    definitions = {name: definitions[name] for name in registered}
     monkeypatch.setitem(globals(), "registered_types", lambda: list(definitions))
     monkeypatch.setitem(globals(), "node_definitions", lambda ui: definitions)
+    return workflow, snapshot, expected, tracing_type
+
+
+def test_recorder_appends_a_gained_widget_to_the_record(browser_args, tmp_path, monkeypatch, capsys):
+    workflow, snapshot, recorded, _ = one_node_catalog(browser_args, tmp_path, monkeypatch, ["SelectNthMask //Inspire"])
+    extend_frontend(monkeypatch, "SelectNthMask //Inspire", "node.addWidget('number', 'gained', 3, () => {});")
+    record_catalog(browser_args)
+    gained = {"name": "gained", "value": 3}
+    assert json.loads(snapshot.read_text())["nodes"] == [recorded | {"widgets": [{"name": "idx", "value": 0}, gained]}]
+    assert workflow.read_bytes() == (browser_args.artifacts / "candidate-workflow.json").read_bytes()
+    assert json.loads(workflow.read_text())["nodes"][0]["widgets_values"] == [0, 3]
+    assert f"Gained by SelectNthMask //Inspire: {json.dumps([gained])}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failure", [None, "pageerror", "trace"], ids=["success", "pageerror", "trace"])
+def test_recorder_publishes_only_after_successful_session(browser_args, tmp_path, monkeypatch, failure):
+    workflow, snapshot, expected, tracing_type = one_node_catalog(
+        browser_args, tmp_path, monkeypatch, ["SelectNthMask //Inspire", "ListCounter //Inspire"])
+    workflow_bytes, snapshot_bytes = workflow.read_bytes(), snapshot.read_bytes()
     if failure == "pageerror":
         export = export_workflow
 
@@ -340,7 +373,7 @@ def test_recorder_publishes_only_after_successful_session(browser_args, tmp_path
 
 
 if __name__ == "__main__":
-    args = options("Verify the trusted catalog, then add new nodes through Chrome UI and native Export")
+    args = options("Verify the trusted catalog, then record new nodes and gained widgets through Chrome UI and native Export")
     if args.artifacts is None:
         raise SystemExit("--artifacts is required to retain the recording trace and candidate workflow")
     record_catalog(args)

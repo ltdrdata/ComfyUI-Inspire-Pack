@@ -38,7 +38,7 @@ export function makeApp(graph = { _nodes_by_id: {} }) {
     const app = {
         graph,
         extensions: [],
-        canvas: { dirty: 0, setDirty() { this.dirty += 1; } },
+        canvas: { dirty: 0, setDirty() { this.dirty += 1; }, emitBeforeChange() {}, emitAfterChange() {} },
         registerExtension(extension) { app.extensions.push(extension); },
     };
     return app;
