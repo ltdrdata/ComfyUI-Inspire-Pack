@@ -286,6 +286,69 @@ def test_apply_regional_adapters_adds_no_plain_prompt_when_the_regions_cover_the
     assert [d["region"] for _, d in positives] == ["left", "right"]
 
 
+def blurred(mask, kernel=9, sigma=3.0):
+    offsets = torch.arange(kernel) - kernel // 2
+    bell = torch.exp(-offsets ** 2 / (2 * sigma ** 2))
+    bell = bell / bell.sum()
+    padded = torch.nn.functional.pad(mask[None], (kernel // 2,) * 4, mode="replicate")
+    return torch.nn.functional.conv2d(torch.nn.functional.conv2d(padded, bell.view(1, 1, 1, -1)), bell.view(1, 1, -1, 1))[0]
+
+
+def soft_parts(*edges):
+    return [blurred(columns((start, stop, 1.0), width=64, height=64)) for start, stop in zip(edges, edges[1:])]
+
+
+def halves_that_leave(share):
+    left = blurred(columns((0, 32, 1.0), width=64, height=64))
+    return [left, (1.0 - left) * (1.0 - share)]
+
+
+@pytest.mark.parametrize("parts", [soft_parts(0, 32, 64), soft_parts(0, 20, 44, 64), halves_that_leave(0.00002)],
+                         ids=["two halves", "three channels of a colour map", "the rounding of a wide blur"])
+def test_apply_regional_adapters_adds_no_plain_prompt_when_regions_with_soft_edges_cover_the_picture(pack, parts):
+    assert all(((part > 0) & (part < 1)).any() for part in parts)
+    positive, negative = [[torch.ones(1), {"text": "two people in a park"}]], [[torch.zeros(1), {"text": "blurry"}]]
+    _, positives, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(
+        unit_model("base"), positive, negative, **{f"regional_adapter{i}": region(pack, f"part {i}", part) for i, part in enumerate(parts, 1)})
+    assert [d.get("region") for _, d in positives] == [f"part {i}" for i in range(1, len(parts) + 1)]
+
+
+def covered_but_for_one_cell():
+    mask = torch.ones(1, 128, 128)
+    mask[0, 5, 7] = 0.0
+    return mask
+
+
+@pytest.mark.parametrize("parts", [soft_parts(0, 32), soft_parts(0, 20, 44), [columns((0, 64, 254 / 255), width=64, height=64)], [covered_but_for_one_cell()],
+                                   [torch.cat([torch.ones(1, 64, 64), columns((0, 32, 1.0), width=64, height=64)])]],
+                         ids=["a soft edge beside an open half", "two soft regions beside an open third", "regions that leave one step of an 8 bit mask everywhere",
+                              "one open cell of 128 x 128", "an open half in the second frame only"])
+def test_apply_regional_adapters_gives_the_plain_prompt_what_regions_with_soft_edges_leave(pack, parts):
+    positive, negative = [[torch.ones(1), {"text": "two people in a park"}]], [[torch.zeros(1), {"text": "blurry"}]]
+    _, positives, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(
+        unit_model("base"), positive, negative, **{f"regional_adapter{i}": region(pack, f"part {i}", part) for i, part in enumerate(parts, 1)})
+    assert [d.get("region") for _, d in positives] == [f"part {i}" for i in range(1, len(parts) + 1)] + [None]
+    left = 1.0
+    for part in parts:
+        left = left - part
+    assert torch.equal(positives[-1][1]["mask"], left.clamp(0.0, 1.0))
+
+
+def test_apply_regional_adapters_copies_a_prompt_with_a_mask_of_its_own_only_where_the_regions_leave_a_part_of_that_mask(pack):
+    under_the_regions, beside_the_regions = columns((0, 20, 1.0), width=64, height=64), columns((48, 64, 1.0), width=64, height=64)
+    positive = [[torch.ones(1), {"text": "a fox", "mask": under_the_regions}], [torch.ones(1), {"text": "a hare", "mask": beside_the_regions}]]
+    regions = {f"regional_adapter{i}": region(pack, f"part {i}", part) for i, part in enumerate(soft_parts(0, 20, 44), 1)}
+    _, positives, _ = pack.regional_nodes.ApplyRegionalAdapters.doit(unit_model("base"), positive, [[torch.zeros(1), {"text": "blurry"}]], **regions)
+    assert [d["text"] for _, d in positives if d.get("region") is None] == ["a hare"]
+
+
+def test_apply_regional_adapters_adds_no_plain_prompt_and_no_plain_negative_prompt_when_lora_regions_with_soft_edges_cover_the_picture(pack, tiny_two_loras):
+    regions = {f"regional_adapter{i}": region_with_a_lora(pack, tiny_two_loras.lora, 0.8, REGION_PROMPT, part) for i, part in enumerate(soft_parts(0, 32, 64), 1)}
+    _, positives, negatives = pack.regional_nodes.ApplyRegionalAdapters.doit(tiny_two_loras.model, PLAIN_PROMPT, NEGATIVE_PROMPT, **regions)
+    assert ["hooks" in values for _, values in positives] == [True, True]
+    assert ["hooks" in values for _, values in negatives] == [True, True]
+
+
 @pytest.mark.parametrize("positive,negative", [(None, None), ([[torch.ones(1), {}]], None), (None, [[torch.ones(1), {}]])])
 def test_apply_regional_adapters_names_the_entry_that_needs_both_prompts_before_it_applies_anything(pack, positive, negative):
     applied = []

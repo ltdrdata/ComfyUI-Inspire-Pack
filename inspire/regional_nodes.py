@@ -850,6 +850,10 @@ def at_one_size(masks):
     return [comfy.utils.repeat_to_batch_size(mask, frames) for mask in masks]
 
 
+# blurred masks that cover the picture add up to 1 within about 0.00003 in float32, and one step of an 8 bit mask is 0.004
+LEAST_UNCOVERED = 1e-4
+
+
 def uncovered_area(masks):
     rest = 1.0
     for mask in at_one_size(masks):
@@ -857,12 +861,12 @@ def uncovered_area(masks):
     return torch.clamp(rest, 0.0, 1.0)
 
 
-def limited_to(mask, prompt):
+def limited_to(mask, prompt, above=0.0):
     limited = []
     for cond, values in prompt:
         own, new = at_one_size([values.get("mask", torch.ones(1, 1)).to(mask.device), mask])
         inside = own * new
-        if inside.any():
+        if inside.max() > above:
             # an adapter and a ControlNet stretch their mask and picture to what a model call sees, so the call is not cut to the bounds of the mask
             limited.append([cond, values | {"mask": inside, "set_area_to_bounds": False}])
     return limited
@@ -944,9 +948,9 @@ class ApplyRegionalAdapters:
         masks = [x.mask for x in copying.values()]
         if all(mask is not None for mask in masks):
             rest = uncovered_area(masks)
-            positives += limited_to(rest, positive)
+            positives += limited_to(rest, positive, above=LEAST_UNCOVERED)
             if hooked:
-                negatives += limited_to(rest, negative)
+                negatives += limited_to(rest, negative, above=LEAST_UNCOVERED)
 
         return model, positives, negatives
 
